@@ -1,0 +1,214 @@
+{
+  "title": "ELMA-IoT Xiaomi Camera",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect your cameras",
+        "description": "For live video, select the Xiaomi Home region where the cameras are registered. After sign-in, choose cameras or enter their local addresses. Xiaomi sign-in may grant account-wide access. This integration verifies ownership and uses selected cameras for viewing and controls. Protect Home Assistant storage and backups.",
+        "data": {
+          "method": "Setup method",
+          "region": "Xiaomi Home region",
+          "host": "Camera IPv4 address",
+          "name": "Device name"
+        }
+      },
+      "scan": {
+        "title": "Sign in with your phone",
+        "description": "Use your phone’s camera to scan the code. Check that the page is on account.xiaomi.com or sgp.account.xiaomi.com and that the signed-in account owns these cameras. Keep the code private. Approve the Xiaomi Home sign-in, then select Submit.",
+        "data": {
+          "qr_code": "Xiaomi account sign-in"
+        }
+      },
+      "reauth_confirm": {
+        "title": "Renew your Xiaomi session",
+        "description": "Sign in again with the same owner account for {region}. Your existing camera selection must match.",
+        "data": {
+          "method": "Sign-in method"
+        }
+      },
+      "cameras": {
+        "title": "Choose your cameras",
+        "description": "Choose up to 32 cameras that you own. Select listed addresses or enter private IPv4 addresses below, separated by commas. Home Assistant verifies each camera and numbers them in selection order, followed by manually entered addresses. Controls depend on the model.",
+        "data": {
+          "cameras": "Discovered cameras",
+          "manual_ips": "Manual IPv4 addresses",
+          "auto_add": "Add newly verified cameras on future reloads"
+        }
+      },
+      "reconfigure": {
+        "title": "Update the camera address or name",
+        "description": "The camera must reply with its original device identifier.",
+        "data": {
+          "host": "Camera IPv4 address",
+          "name": "Device name"
+        }
+      }
+    },
+    "progress": {
+      "approval": "Waiting for Xiaomi to confirm the sign-in…"
+    },
+    "error": {
+      "invalid_host": "Enter a private IPv4 host address. Addresses ending in 0 or 255 are excluded.",
+      "invalid_name": "Enter a device name of 1 to 60 printable characters.",
+      "cannot_connect": "No valid miIO greeting arrived. Check the address, power and local UDP connectivity.",
+      "invalid_selection": "Choose one to 32 different private IPv4 addresses.",
+      "binding_failed": "Check each address and the camera’s power. The local device must match an online camera owned by the signed-in account."
+    },
+    "abort": {
+      "already_configured": "This account or camera has already been added. Use Reconfigure on the existing entry.",
+      "unique_id_mismatch": "The account, region or camera does not match the original entry.",
+      "reconfigure_successful": "Camera details updated.",
+      "reauth_successful": "Xiaomi session renewed.",
+      "invalid_region": "Select the server used by the Xiaomi Home app.",
+      "import_failed": "No valid local sign-in was available. Use the Xiaomi QR code or prepare a new local sign-in.",
+      "login_failed": "The sign-in was declined, expired or could not be verified. Start again and approve a fresh code.",
+      "inventory_failed": "Could not verify camera ownership with Xiaomi. Check connectivity and the Xiaomi Home region.",
+      "no_cameras": "No supported, online cameras owned by this account were found. Check your account and Xiaomi Home server.",
+      "storage_failed": "Could not save the protected session. Check Home Assistant storage."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Camera preferences",
+        "description": "Saving changes reloads this integration and interrupts current streams.",
+        "data": {
+          "interval": "Seconds between LAN checks (60–3600)",
+          "playback": "Dashboard playback",
+          "fps": "MJPEG frames per second (1–15)",
+          "quality": "Default stream profile",
+          "audio": "Enable audio monitoring in HLS playback",
+          "auto_add": "Discover and add owned cameras on reload"
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "connectivity": {
+        "name": "LAN connectivity"
+      }
+    },
+    "sensor": {
+      "latency": {
+        "name": "LAN response time"
+      }
+    },
+    "button": {
+      "reconnect": {
+        "name": "Reconnect stream"
+      }
+    },
+    "switch": {
+      "wdr_enabled": {
+        "name": "Wide dynamic range"
+      },
+      "low_light_color_enabled": {
+        "name": "Low-light color"
+      },
+      "camera_enabled": {
+        "name": "Camera enabled"
+      },
+      "timestamp_enabled": {
+        "name": "Time watermark"
+      },
+      "motion_tracking_enabled": {
+        "name": "Motion tracking"
+      },
+      "human_tracking_enabled": {
+        "name": "Human tracking"
+      },
+      "ai_frame_enabled": {
+        "name": "AI frame"
+      },
+      "distortion_correction_enabled": {
+        "name": "Distortion correction"
+      },
+      "indicator_enabled": {
+        "name": "Status indicator"
+      },
+      "motion_detection_enabled": {
+        "name": "Motion detection"
+      },
+      "fill_light_enabled": {
+        "name": "Spotlight"
+      },
+      "cruise_enabled": {
+        "name": "Pan and tilt cruise"
+      },
+      "human_detection_enabled": {
+        "name": "Human detection"
+      },
+      "movement_detection_enabled": {
+        "name": "Movement detection"
+      },
+      "region_masking_enabled": {
+        "name": "Privacy area masking"
+      }
+    },
+    "number": {
+      "alarm_interval_minutes": {
+        "name": "Motion alert interval"
+      },
+      "fill_light_brightness": {
+        "name": "Spotlight brightness"
+      },
+      "cruise_cycle_minutes": {
+        "name": "Cruise interval"
+      }
+    },
+    "select": {
+      "stream_quality": {
+        "name": "Stream quality",
+        "state": {
+          "profile_1": "Low bandwidth",
+          "profile_2": "Standard",
+          "profile_3": "High resolution"
+        }
+      },
+      "rotation_degrees": {
+        "name": "Image rotation",
+        "state": {
+          "0": "0°",
+          "90": "90°",
+          "180": "180°",
+          "270": "270°"
+        }
+      },
+      "night_mode": {
+        "name": "Night vision",
+        "state": {
+          "off": "Off",
+          "on": "On",
+          "auto": "Automatic",
+          "auto_color": "Automatic full color",
+          "color": "Full color",
+          "auto_smart_color": "Automatic smart full color"
+        }
+      },
+      "recording_mode": {
+        "name": "Recording mode",
+        "state": {
+          "off": "Off",
+          "motion": "Motion only",
+          "continuous": "Continuous"
+        }
+      },
+      "detection_sensitivity": {
+        "name": "Detection sensitivity",
+        "state": {
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High"
+        }
+      },
+      "cruise_mode": {
+        "name": "Cruise mode",
+        "state": {
+          "panoramic": "Panoramic",
+          "fixed_point": "Fixed point"
+        }
+      }
+    }
+  }
+}
