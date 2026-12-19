@@ -59,6 +59,216 @@ aspect_ratio: "16:9"
 
 Cameras start on demand. Multiple viewers share the same source. Automatic discovery adds devices and entities and leaves your dashboards unchanged. Start with one or two visible feeds and check CPU and network usage before displaying more.
 
+## Lovelace camera controls
+
+[CW700S YAML](#cw700s-live-view-and-controls) · [Mi 360 2K and C300 YAML](#mi-360-2k-and-c300-live-view-and-controls)
+
+Use **Edit dashboard → Add card → Manual** and paste one complete YAML block below. Each example uses built-in Home Assistant cards. No extra frontend plugins are required.
+
+1. Open **Settings → Devices & services → ELMA-IoT Xiaomi Camera** and check the entity IDs on your camera's device page.
+2. Replace the example prefix (`camera_1` or `camera_3`) throughout the block. Check individual IDs if you renamed an entity or use a different language. Remove any row or tile missing from your device.
+3. Keep `entity` and `camera_image` on the **same ELMA camera**. The first opens the popup and the second supplies the card image. If a popup stalls at *Connecting*, check that neither field still points to another integration's *Camera Control* entity.
+
+| Feature | Available in this Beta |
+| --- | --- |
+| Pan, tilt and zoom (PTZ) | CW700S supports automatic cruise. All three models offer motion tracking. Manual direction buttons, zoom and preset selection are unavailable. |
+| Alarm | The motion alert interval controls the delay between alerts. There is no siren or alarm trigger. |
+| Detection | Configure motion detection and sensitivity. CW700S also exposes human and movement detection. The switches show whether detection is enabled. They do not report a current event. |
+| Two-way communication | Microphone talkback is unavailable. For **listen-only** audio, enable audio in the integration's HLS options on a compatible client. MJPEG is silent. |
+
+**Before using the controls**, check which camera you selected. Tracking and cruise can move it. Power, recording and privacy changes can affect coverage. The tiles for these settings open the details dialog first. The other settings in the lists can be changed directly. Reconnecting or changing stream quality affects all viewers of that camera.
+
+These examples were checked against the registered entities and rendered in Home Assistant. Testing covered reading camera settings. Physical setting changes remain unverified.
+
+### CW700S live view and controls
+
+This example uses `camera_1`. Tap the image for a larger live view. Tap a tracking, cruise or coverage tile to review its setting before changing it.
+
+```yaml
+type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: camera.camera_1
+    camera_image: camera.camera_1
+    camera_view: live
+    aspect_ratio: "16:9"
+    show_name: true
+    show_state: false
+    tap_action: {action: more-info}
+
+  - type: entities
+    title: Stream
+    show_header_toggle: false
+    entities:
+      - entity: binary_sensor.camera_1_lan_connectivity
+        name: LAN connection
+      - entity: sensor.camera_1_lan_response_time
+        name: LAN response time
+      - entity: button.camera_1_reconnect_stream
+        name: Reconnect stream
+      - entity: select.camera_1_stream_quality
+        name: Stream quality
+
+  - type: entities
+    title: Detection and alerts
+    show_header_toggle: false
+    entities:
+      - entity: switch.camera_1_motion_detection
+        name: Motion detection
+      - entity: switch.camera_1_human_detection
+        name: Human detection
+      - entity: switch.camera_1_movement_detection
+        name: Movement detection
+      - entity: select.camera_1_detection_sensitivity
+        name: Sensitivity
+      - entity: number.camera_1_motion_alert_interval
+        name: Motion alert interval
+
+  - type: entities
+    title: Lighting and picture
+    show_header_toggle: false
+    entities:
+      - entity: select.camera_1_night_vision
+        name: Night vision
+      - entity: switch.camera_1_spotlight
+        name: Spotlight
+      - entity: number.camera_1_spotlight_brightness
+        name: Spotlight brightness
+      - entity: switch.camera_1_ai_frame
+        name: AI frame
+      - entity: switch.camera_1_distortion_correction
+        name: Distortion correction
+      - entity: select.camera_1_image_rotation
+        name: Image rotation
+      - entity: switch.camera_1_time_watermark
+        name: Time watermark
+      - entity: switch.camera_1_status_indicator
+        name: Status LED
+
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: switch.camera_1_motion_tracking
+        name: Motion tracking
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: switch.camera_1_human_tracking
+        name: Human tracking
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: switch.camera_1_pan_and_tilt_cruise
+        name: Pan and tilt cruise
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: select.camera_1_cruise_mode
+        name: Cruise mode
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: number.camera_1_cruise_interval
+        name: Cruise interval
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: switch.camera_1_privacy_area_masking
+        name: Privacy masking
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: select.camera_1_recording_mode
+        name: Recording mode
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: switch.camera_1_camera_enabled
+        name: Camera power
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+```
+
+### Mi 360 2K and C300 live view and controls
+
+This example uses `camera_3`. It works for both indoor models. On a **Mi 360 2K**, uncomment the two stream quality lines if your device exposes the selector. Leave them commented for the **C300**, which has one verified profile.
+
+```yaml
+type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: camera.camera_3
+    camera_image: camera.camera_3
+    camera_view: live
+    aspect_ratio: "16:9"
+    show_name: true
+    show_state: false
+    tap_action: {action: more-info}
+
+  - type: entities
+    title: Stream
+    show_header_toggle: false
+    entities:
+      - entity: binary_sensor.camera_3_lan_connectivity
+        name: LAN connection
+      - entity: sensor.camera_3_lan_response_time
+        name: LAN response time
+      - entity: button.camera_3_reconnect_stream
+        name: Reconnect stream
+      # - entity: select.camera_3_stream_quality
+      #   name: Stream quality
+
+  - type: entities
+    title: Detection and alerts
+    show_header_toggle: false
+    entities:
+      - entity: switch.camera_3_motion_detection
+        name: Motion detection
+      - entity: select.camera_3_detection_sensitivity
+        name: Sensitivity
+      - entity: number.camera_3_motion_alert_interval
+        name: Motion alert interval
+
+  - type: entities
+    title: Picture
+    show_header_toggle: false
+    entities:
+      - entity: select.camera_3_night_vision
+        name: Night vision
+      - entity: switch.camera_3_wide_dynamic_range
+        name: Wide dynamic range
+      - entity: switch.camera_3_low_light_color
+        name: Low-light color
+      - entity: select.camera_3_image_rotation
+        name: Image rotation
+      - entity: switch.camera_3_time_watermark
+        name: Time watermark
+      - entity: switch.camera_3_status_indicator
+        name: Status LED
+
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: switch.camera_3_motion_tracking
+        name: Motion tracking
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: switch.camera_3_camera_enabled
+        name: Camera power
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+      - type: tile
+        entity: select.camera_3_recording_mode
+        name: Recording mode
+        tap_action: {action: more-info}
+        icon_tap_action: {action: more-info}
+```
+
 ## Viewing and controls
 
 - The default is silent MJPEG with a target of eight frames per second and a 720p output limit. Chrome and Edge displayed live images in testing. The camera's input profile can be higher than this preview.
