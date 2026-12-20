@@ -24,9 +24,10 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import callback
 from homeassistant.helpers import entity_registry as er
 
-from . import plate_photo, plate_profiles, plate_store
+from . import plate_photo, plate_profiles, plate_registry, plate_store
 from .const import DOMAIN
 from .models import MODEL_700SA
+from .plate_text import normalize
 
 _KEY = DOMAIN + "_arrival_setup"
 _LANE = ("region", "outside", "approach", "anchor")
@@ -40,6 +41,12 @@ _ACTIONS = {
     "status": {"camera"},
     "prepare": {"confirm"},
     "open": {"camera"},
+    "watch": {"camera"},
+    "slots": set(),
+    "register": {"vehicle", "plate", "box", "confirm"},
+    "unregister": {"vehicle", "confirm"},
+    "live": {"box"},
+    "pause": set(),
     "capture": set(),
     "upload": {"image"},
     "area": {"shot", "box", "direction"},
@@ -111,9 +118,13 @@ def _selected(hass, user, eid):
     raise SetupError("Camera unavailable. Refresh the camera list.")
 
 
-def _resolve(hass, user, eid):
+def _resolve(hass, user, eid, *, watch=False):
     entry, cam = _selected(hass, user, eid)
-    if _monitoring(entry, cam):
+    if watch:
+        selected = entry.options.get("plate_monitoring", {})
+        if not isinstance(selected, dict) or cam.identity not in selected:
+            raise SetupError("Camera monitoring changed. Select the camera again.")
+    elif _monitoring(entry, cam):
         raise SetupError(
             "Turn off Vehicle arrivals for this camera in Configure before editing."
         )
@@ -127,19 +138,46 @@ def _validate(data):
         or action not in _ACTIONS
     ):
         raise SetupError("Unknown setup operation.")
-    keys = {"action"} if action in ("list", "open", "status") else {"action", "draft"}
+    keys = (
+        {"action"}
+        if action in ("list", "open", "watch", "status")
+        else {"action", "draft"}
+    )
     if action == "status" and data.get("refresh") is True:
         keys.add("refresh")
     if action == "prepare" and data.get("confirm") is not True:
         raise SetupError("Confirm fixed view setup first.")
     if set(data) != keys | _ACTIONS[action]:
         raise SetupError("Invalid setup request.")
+    registry_edit = action in ("register", "unregister")
+    if registry_edit and data["confirm"] is not True:
+        raise SetupError("Confirm the registration change first.")
     if "vehicle" in data and (
-        type(data["vehicle"]) is not str or data["vehicle"] not in _SLOTS
+        type(data["vehicle"]) is not str
+        or data["vehicle"] not in (plate_registry.SLOTS if registry_edit else _SLOTS)
     ):
         raise SetupError("Select a vehicle slot.")
-    if "side" in data and data["side"] not in ("front", "rear"):
-        raise SetupError("Select the front or rear view.")
+    if action == "register":
+        try:
+            normalize(data["plate"])
+        except ValueError:
+            raise SetupError(plate_registry.PLATE_HINT) from None
+    if (
+        "side" in data
+        and data["side"] not in ("front", "rear")
+        and not (action == "locate" and data["side"] == "view")
+    ):
+        raise SetupError("Select a vehicle reference.")
+    if action in ("live", "register"):
+        box = data["box"]
+        if (
+            type(box) is not list
+            or len(box) != 4
+            or not all(type(n) in (float, int) and 0 <= n <= 1 for n in box)
+            or box[0] >= box[2]
+            or box[1] >= box[3]
+        ):
+            raise SetupError("Select a valid preview area.")
     if "camera" in data and (
         type(data["camera"]) is not str or len(data["camera"]) > 256
     ):
@@ -156,16 +194,23 @@ def _validate(data):
     return action
 
 
+def _complete(views):
+    return set(views) in ({"view"}, {"front", "rear"})
+
+
 def _with_reference(vehicles, slot, side, descriptor):
-    """Validate the proposed pair and all other complete slots off the HA loop."""
+    """Validate the proposed reference and all complete slots off the HA loop."""
     from . import plate_vision
 
-    pair = {**vehicles.get(slot, {}), side: descriptor}
-    updated = {**vehicles, slot: pair}
-    if len(pair) == 2:
+    current = vehicles.get(slot, {})
+    if side == "view" or "view" in current:
+        current = {}
+    views = {**current, side: descriptor}
+    updated = {**vehicles, slot: views}
+    if _complete(views):
         try:
             plate_vision.validate_references(
-                {k: v for k, v in updated.items() if len(v) == 2}
+                {k: v for k, v in updated.items() if _complete(v)}
             )
         except plate_vision.ReferenceIssue as exc:
             raise SetupError(exc.hint) from None
@@ -222,9 +267,9 @@ def _analyze(action, body, gray, lane, vehicles):
                 "Draw a single box around the full plate inside the photo. Keep the bumper outside the box."
             ) from None
         return _with_reference(vehicles, slot, body["side"], descriptor)
-    if not lane or not vehicles or any(len(v) != 2 for v in vehicles.values()):
+    if not lane or not vehicles or not all(map(_complete, vehicles.values())):
         raise SetupError(
-            "Mark the lane and complete both views for every vehicle first."
+            "Mark the arrival area and confirm a reference for every vehicle first."
         )
     if not plate_profiles.scene_matches(gray, lane):
         return "The fixed landmark does not match. Check the camera angle, framing and lighting."
@@ -232,7 +277,8 @@ def _analyze(action, body, gray, lane, vehicles):
     if not match:
         return "No clear match in the search area. Check plate size, lighting and reference views."
     alias, side, _ = match
-    return f"Matched {alias} ({side} view). A single photo does not trigger an arrival."
+    label = alias if side == "view" else f"{alias} ({side} view)"
+    return f"Matched {label}. A single photo does not trigger an arrival."
 
 
 @dataclass(slots=True, repr=False)
@@ -243,6 +289,8 @@ class Draft:
     digest: str | None
     lane: dict
     vehicles: dict
+    watch: bool = False
+    live: plate_photo.LivePreview | None = None
     key: str = field(default_factory=lambda: secrets.token_hex(16))
     shot: str | None = None
     candidate: tuple[str, str, str, dict] | None = field(default=None, repr=False)
@@ -253,6 +301,7 @@ class Draft:
     def status(self):
         return {
             "draft": self.key,
+            **({"watch": True} if self.watch else {}),
             "lane": bool(self.lane),
             **{key: self.lane[key] for key in _LANE if key in self.lane},
             "saved": self.digest is not None,
@@ -264,7 +313,24 @@ class Draft:
             self.timer.cancel()
         self.gray = self.shot = self.timer = self.candidate = None
 
+    def show_photo(self, gray, jpeg):
+        """Replace only the temporary image. No text is retained in the draft."""
+        self.clear_photo()
+        self.gray = gray
+        self.shot = secrets.token_hex(16)
+        self.timer = asyncio.get_running_loop().call_later(
+            _SHOT_TTL, self.clear_photo, context=Context()
+        )
+        h, w = gray.shape
+        return {"shot": self.shot, "image": jpeg, "width": w, "height": h}
+
+    def pause(self):
+        if self.live is not None:
+            self.live.close()
+            self.live = None
+
     def close(self):
+        self.pause()
         self.clear_photo()
         if self.expiry:
             self.expiry.cancel()
@@ -274,7 +340,7 @@ class Draft:
 
 
 class ArrivalView(HomeAssistantView):
-    """No public URLs, filesystem parameters, raw identifiers or event-bus photos."""
+    """Admin-only preview and enrollment. No public URLs or event-bus photos."""
 
     url = "/api/elma_xiaomi_camera/arrivals"
     name = "api:elma_xiaomi_camera:arrivals"
@@ -297,19 +363,103 @@ class ArrivalView(HomeAssistantView):
         d.close()
 
     def _current(self, hass, user, d):
+        try:
+            if (
+                self._drafts.get(d.owner) is not d
+                or _resolve(hass, user, d.eid, watch=d.watch) is not d.cam
+            ):
+                raise SetupError("Camera settings changed. Open the camera again.")
+        except SetupError:
+            d.pause()
+            d.clear_photo()
+            raise
+
+    async def _live(self, hass, user, d, box):
+        """Return one fresh preview to its requesting administrator and session."""
+        if d.live is None or d.live.closed:
+            d.live = Context().run(plate_photo.LivePreview, hass, d.cam)
+        reader = d.live
+        try:
+            gray, jpeg, plate, corners = await asyncio.create_task(
+                reader.next_frame(box), context=Context()
+            )
+            self._current(hass, user, d)
+            if d.live is not reader or reader.closed:
+                raise SetupError("Preview closed. Select the camera again.")
+        except asyncio.CancelledError:
+            d.pause()
+            raise
+        except Exception:  # noqa: BLE001 - never expose OCR, camera or decoder details
+            d.pause()
+            raise SetupError(
+                "Preview unavailable. Check the camera and try again."
+            ) from None
+        try:
+            if normalize(plate) != plate:
+                plate = None
+        except ValueError:
+            plate = None
         if (
-            self._drafts.get(d.owner) is not d
-            or _resolve(hass, user, d.eid) is not d.cam
+            type(corners) not in (list, tuple)
+            or len(corners) != 4
+            or not all(
+                type(point) in (list, tuple)
+                and len(point) == 2
+                and all(type(n) in (int, float) and 0 <= n <= 1 for n in point)
+                for point in corners
+            )
         ):
-            raise SetupError("Camera settings changed. Open the camera again.")
+            corners = None
+        try:
+            status = plate_registry.status(d.cam)
+        except ValueError:
+            status = {"detected": [], "available": False}
+        return {
+            **d.show_photo(gray, jpeg),
+            "plate": plate,
+            "corners": corners,
+            "detected": status["detected"],
+            "available": status["available"],
+        }
+
+    def _authorized(self, hass, user, d):
+        try:
+            self._current(hass, user, d)
+        except SetupError:
+            return False
+        return True
+
+    async def _registry(self, hass, user, d, action, data):
+        """Only explicit, authorized slot requests return the private plate list."""
+        authorize = partial(self._authorized, hass, user, d)
+        try:
+            self._current(hass, user, d)
+            if action == "register":
+                if d.live is None or d.live.closed:
+                    raise SetupError(
+                        "Start a live preview with the vehicle in view before registering."
+                    )
+                await plate_registry.async_register(
+                    d.cam,
+                    data["vehicle"],
+                    data["plate"],
+                    data["box"],
+                    authorize,
+                    preview=d.live,
+                )
+            elif action == "unregister":
+                await plate_registry.async_unregister(d.cam, data["vehicle"], authorize)
+            self._current(hass, user, d)
+            return plate_registry.status(d.cam)
+        except plate_registry.RegistryError as exc:
+            raise SetupError(exc.hint) from None
+        except ValueError:
+            raise SetupError(
+                "Vehicle registration is unavailable for this camera."
+            ) from None
 
     async def _prepare(self, hass, user, d):
-        def authorized():
-            try:
-                self._current(hass, user, d)
-            except SetupError:
-                return False
-            return True
+        authorized = partial(self._authorized, hass, user, d)
 
         try:
             async with plate_store.edit_guard(hass, d.cam.identity):
@@ -353,29 +503,33 @@ class ArrivalView(HomeAssistantView):
                     raise SetupError("Camera changed. Refresh the camera list.")
             return _status(eid, entry, cam)
         d = self._drafts.get(owner)
-        if action == "open":
+        opening = action in ("open", "watch")
+        if opening:
             if d is None and len(self._drafts) >= 4:
                 raise SetupError("Too many open sessions. Close another setup window.")
             eid = data["camera"]
-            cam = _resolve(hass, user, eid)
+            watch = action == "watch"
+            cam = _resolve(hass, user, eid, watch=watch)
             try:
                 digest, profile = await plate_store.async_open(hass, cam)
             except (ValueError, OSError) as exc:
                 raise SetupError(
                     "Cannot read the saved calibration. Check Home Assistant storage."
                 ) from exc
-            if _resolve(hass, user, eid) is not cam:
+            if _resolve(hass, user, eid, watch=watch) is not cam:
                 raise SetupError("Camera changed. Reopen setup.")
             if owner not in self._drafts and len(self._drafts) >= 4:
                 raise SetupError("Too many open sessions. Close another setup window.")
             if d:
                 self._drop(d)
             lane = {key: profile[key] for key in (*_LANE, "scene")} if profile else {}
-            d = Draft(
-                owner, eid, cam, digest, lane, profile["vehicles"] if profile else {}
-            )
+            vehicles = profile["vehicles"] if profile else {}
+            if watch:
+                # The read-only panel needs slot names only, never descriptors.
+                vehicles = {slot: sorted(views) for slot, views in vehicles.items()}
+            d = Draft(owner, eid, cam, digest, lane, vehicles, watch=watch)
             self._drafts[owner] = d
-        if not d or (action != "open" and d.key != data["draft"]):
+        if not d or (not opening and d.key != data["draft"]):
             raise SetupError(
                 "Setup expired or opened in another tab. Select the camera again."
             )
@@ -383,6 +537,19 @@ class ArrivalView(HomeAssistantView):
             self._drop(d)
             return {}
         self._current(hass, user, d)
+        # Passive preview traffic cannot keep an abandoned setup alive.
+        if action == "live":
+            return await self._live(hass, user, d, data["box"])
+        if action == "slots":
+            return await self._registry(hass, user, d, action, data)
+        if action != "register":
+            d.pause()
+        if action == "pause":
+            return {}
+        if d.watch and not opening and action not in ("register", "unregister"):
+            raise SetupError(
+                "Calibration is read-only. Stop monitoring before editing."
+            )
         if d.expiry:
             d.expiry.cancel()
         # Do not let HA's current HTTP request (including the uploaded photo)
@@ -392,6 +559,11 @@ class ArrivalView(HomeAssistantView):
         )
         if action not in ("accept", "check", "capture"):
             d.candidate = None
+        if action in ("register", "unregister"):
+            # A new monitoring task must never inherit the private HTTP request.
+            return await asyncio.create_task(
+                self._registry(hass, user, d, action, data), context=Context()
+            )
         if action == "prepare":
             return await self._prepare(hass, user, d)
         if action in ("capture", "upload"):
@@ -416,14 +588,7 @@ class ArrivalView(HomeAssistantView):
                 raise SetupError(message) from exc
             self._current(hass, user, d)
             # Keep the previous photo and its original expiry on failed captures.
-            d.clear_photo()
-            d.gray = gray
-            d.shot = secrets.token_hex(16)
-            d.timer = asyncio.get_running_loop().call_later(
-                _SHOT_TTL, d.clear_photo, context=Context()
-            )
-            h, w = gray.shape
-            return {"shot": d.shot, "image": jpeg, "width": w, "height": h}
+            return d.show_photo(gray, jpeg)
         if action in ("area", "lane", "locate", "accept", "reference", "check"):
             if d.gray is None or d.shot != data["shot"]:
                 raise SetupError("Photo expired. Capture or choose a fresh photo.")
@@ -463,10 +628,10 @@ class ArrivalView(HomeAssistantView):
             if (
                 not d.lane
                 or not d.vehicles
-                or any(len(v) != 2 for v in d.vehicles.values())
+                or not all(map(_complete, d.vehicles.values()))
             ):
                 raise SetupError(
-                    "Mark the lane and finish both views for every vehicle before saving."
+                    "Mark the arrival area and confirm each vehicle before saving."
                 )
             profile = {
                 "camera": plate_profiles.camera_number(d.cam),

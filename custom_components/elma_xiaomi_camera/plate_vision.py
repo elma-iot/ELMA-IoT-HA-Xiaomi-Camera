@@ -1,4 +1,4 @@
-"""Conservative local template matching for an enrolled single-row AZ plate.
+"""Local plate detection and private vehicle template matching.
 
 A worker receives a monochrome frame. Only quantized feature projections leave
 enrollment. Treat those descriptors as sensitive vehicle identifiers.
@@ -21,6 +21,7 @@ _MAX_WIDTH = 768
 _COMPACT_WIDTH = 68
 _COMPACT_HEIGHT = 12
 _MIN_BRIGHT = 144
+_SHADE_FLOOR = 96
 _MIN_CONTRAST = 78
 _GLYPH_DIM = 80
 _BODY_DIM = 192
@@ -38,7 +39,8 @@ _HINTS = {
     "small": "The bright plate itself needs at least 96 × 20 px. Use a closer, sharper photo.",
     "interior": "The area inside the dark frame needs at least 96 × 20 px. Use a closer photo.",
     "large": "Draw around the plate alone. If the plate is wider than 768 px, use a wider shot.",
-    "dark": "The marked area is too dark. Try a brighter photo with the plate evenly lit.",
+    "dark": "The plate region is too dark to verify. Try a clearer view with even lighting.",
+    "uncertain": "No plate could be verified among several shapes. Select one vehicle or use a closer photo.",
     "contrast": "Too little contrast between light and dark areas. Use a sharper photo without glare.",
     "edges": "Could not locate both long edges of the plate. Include the whole plate in the search area or use a clearer photo.",
     "loose": "The plate does not fill the box. Draw tightly around the bright plate, leaving the bumper outside the box.",
@@ -254,20 +256,24 @@ def _sample_glyph(ink):
     return result.astype(np.float32)
 
 
-def _rim(edge):
+def _rim(edge, threshold=126):
     """Thickness of a continuous dark frame, bounded by the plate margin."""
     margin = edge[: max(1, round(0.1 * min(edge.shape)))]
-    return int(np.logical_and.accumulate((margin < 126).mean(axis=1) > 0.75).sum())
+    return int(
+        np.logical_and.accumulate((margin < threshold).mean(axis=1) > 0.75).sum()
+    )
 
 
-def _glyphs(plate, *, compact=False, source=None):
+def _glyphs(plate, *, compact=False, source=None, shade=None, preview=False):
     # A marked rectangle may still include the dark outer border. Discard it
     # before measuring native resolution. Compact views require four fitted
     # edges and undergo the same seven-character and comparison checks.
     native_h, native_w = plate.shape
-    top, left = _rim(plate), _rim(plate.T)
+    rim = 126 if shade is None else sum(shade) / 2
+    top, left = _rim(plate, rim), _rim(plate.T, rim)
     plate = plate[
-        top : native_h - _rim(plate[::-1]), left : native_w - _rim(plate.T[::-1])
+        top : native_h - _rim(plate[::-1], rim),
+        left : native_w - _rim(plate.T[::-1], rim),
     ]
     h, w = plate.shape
     if compact and (w < _COMPACT_WIDTH or h < _COMPACT_HEIGHT):
@@ -275,7 +281,7 @@ def _glyphs(plate, *, compact=False, source=None):
     if not compact and (w < _MIN_WIDTH or h < 20):
         raise ReferenceIssue("interior", (w, h))
     dark, bright = np.percentile(plate, (4, 85))
-    if bright < _MIN_BRIGHT:
+    if bright < (_MIN_BRIGHT if shade is None else _SHADE_FLOOR):
         raise ReferenceIssue("dark")
     if bright - dark < _MIN_CONTRAST:
         raise ReferenceIssue("contrast")
@@ -324,9 +330,13 @@ def _glyphs(plate, *, compact=False, source=None):
         if a < 0.08 * w and (last - first > 0.92 * h or b - a > 0.68 * h):
             continue
         letters.append((a, b, first, last))
-    if len(letters) == 8 and letters[0][1] < 0.15 * w:
+    if (
+        len(letters) == 8
+        and letters[0][1] < 0.15 * w
+        and (not preview or letters[1][0] - letters[0][1] > 0.06 * w)
+    ):
         letters.pop(0)
-    if len(letters) != 7:
+    if not (5 <= len(letters) <= 8) or (not preview and len(letters) != 7):
         raise ValueError(_ENROLL)
     widths, heights, samples = [], [], []
     for a, b, first, last in letters:
@@ -339,10 +349,26 @@ def _glyphs(plate, *, compact=False, source=None):
     if min(heights) < max(heights) * 0.80 or letters[-1][1] - letters[0][0] < 0.60 * w:
         raise ValueError(_ENROLL)
     shapes = np.stack(samples)
+    if preview:
+        # Two visible separators give layout evidence independent of any
+        # registered number. Other arrangements use unconstrained labels.
+        def dash(index):
+            start, end = letters[index][1], letters[index + 1][0]
+            ys, xs = np.where(mask[:, start:end])
+            return (
+                len(xs) >= 2
+                and np.ptp(xs) >= 1
+                and np.ptp(ys) <= 0.27 * h
+                and 0.26 * h < ys.mean() < 0.72 * h
+            )
+
+        return (shapes, bool(len(letters) == 7 and dash(1) and dash(3))), np.array(
+            widths, dtype=np.int16
+        )
     return _encode(shapes - 0.5, _GLYPH_DIM), np.array(widths, dtype=np.int16)
 
 
-def _vehicle(gray, box):
+def _vehicle(gray, box, *, shade=None):
     """Compare grayscale bodywork contours outside a generous plate exclusion."""
     x1, y1, x2, y2 = box
     w = x2 - x1
@@ -361,9 +387,24 @@ def _vehicle(gray, box):
     outside = np.ones_like(pooled, dtype=bool)
     outside[8:18, 14:38] = False
     values = pooled[outside]
-    if values.std() < 14:
-        raise ReferenceIssue("body")
-    pooled = np.clip((pooled - values.mean()) / values.std(), -2, 2)
+    spread = values.std()
+    if spread < 14:
+        if shade is None:
+            raise ReferenceIssue("body")
+        # A reflective plate in shadow gives a local exposure reference. Bound
+        # compensation and reject flat, noisy or isolated-highlight surrounds.
+        gain = min(2.6, 210 / max(_MIN_CONTRAST, shade[1] - shade[0]))
+        if spread * gain < 14 or np.ptp(np.percentile(values, (2, 98))) * gain < 42:
+            raise ReferenceIssue("body")
+        adjacent = np.concatenate(
+            [
+                np.diff(pooled, axis=0)[outside[:-1] & outside[1:]],
+                np.diff(pooled, axis=1)[outside[:, :-1] & outside[:, 1:]],
+            ]
+        )
+        if np.mean(adjacent**2) > 1.25 * spread**2:
+            raise ReferenceIssue("body")
+    pooled = np.clip((pooled - values.mean()) / spread, -2, 2)
     pooled[~outside] = 0
     horizontal = np.diff(pooled, axis=1)
     vertical = np.diff(pooled, axis=0)
@@ -373,24 +414,24 @@ def _vehicle(gray, box):
     return _encode(vector[None, :], _BODY_DIM)[0]
 
 
-def _decode(descriptor):
+def _decode(descriptor, *, count=7):
     if (
         not isinstance(descriptor, dict)
         or descriptor.keys() != {"v", "p", "w", "c"}
         or type(descriptor["v"]) is not int
         or descriptor["v"] != _VERSION
         or type(descriptor["p"]) is not str
-        or len(descriptor["p"]) != 14 * _GLYPH_DIM
+        or len(descriptor["p"]) != 2 * count * _GLYPH_DIM
         or type(descriptor["c"]) is not str
         or len(descriptor["c"]) != 2 * _BODY_DIM
         or type(descriptor["w"]) is not list
-        or len(descriptor["w"]) != 7
+        or len(descriptor["w"]) != count
         or not all(type(n) is int and 5 <= n <= 108 for n in descriptor["w"])
     ):
         raise ValueError(_INVALID)
     try:
         glyphs = np.frombuffer(bytes.fromhex(descriptor["p"]), np.int8).reshape(
-            7, _GLYPH_DIM
+            count, _GLYPH_DIM
         )
         body = np.frombuffer(bytes.fromhex(descriptor["c"]), np.int8).reshape(_BODY_DIM)
     except ValueError:
@@ -471,27 +512,39 @@ def _automatic_candidates(gray, area):
         yield box, quad, crop, False
 
 
-def _readings(gray, area):
+def _readings(gray, area, *, preview=False):
     """Group multiple projections of one plate. Never choose between vehicles."""
     left, top, right, bottom = area
     if right - left < _COMPACT_WIDTH or bottom - top < _COMPACT_HEIGHT:
         raise ReferenceIssue("compact", (right - left, bottom - top))
     marked = gray[top:bottom, left:right]
-    if marked.max() < _MIN_BRIGHT:
+    if marked.max() < _SHADE_FLOOR:
         raise ReferenceIssue("dark")
     if np.ptp(marked) < _MIN_CONTRAST:
         raise ReferenceIssue("contrast")
     found = []
-    failure = "edges"
+    failures = set()
     for box, quad, crop, rectified in _automatic_candidates(gray, area):
+        # Only a fitted quadrilateral can use the low-light path. Verify
+        # unmodified local contrast before adjusting the rim or body tests.
+        shade = None
+        if rectified:
+            low, high = np.percentile(crop, (4, 85))
+            if _SHADE_FLOOR <= high < _MIN_BRIGHT and high - low >= _MIN_CONTRAST:
+                shade = (low, high)
         try:
-            glyphs, widths = _glyphs(crop, compact=rectified, source=(gray, quad))
+            glyphs, widths = _glyphs(
+                crop,
+                compact=rectified,
+                source=(gray, quad),
+                shade=shade,
+                preview=preview,
+            )
         except ReferenceIssue as exc:
-            if failure == "edges":
-                failure = exc.reason
+            failures.add(exc.reason)
             continue
         except ValueError:
-            failure = "characters"
+            failures.add("characters")
             continue
         if found:
             first = found[0][0]
@@ -503,14 +556,41 @@ def _readings(gray, area):
                 for i in (0, 1)
             ):
                 raise ReferenceIssue("ambiguous")
-        body = _vehicle(gray, box)
+        body = shade if preview else _vehicle(gray, box, shade=shade)
         found.append((box, quad, glyphs, widths, body))
     if not found:
-        raise ReferenceIssue(failure)
+        if len(failures) > 1:
+            raise ReferenceIssue("uncertain")
+        raise ReferenceIssue(next(iter(failures), "edges"))
     # A higher threshold can split off the last glyph. Use the most complete
     # projection for enrollment and never match a narrower fragment by itself.
     longest = max(row[0][2] - row[0][0] for row in found)
     return [row for row in found if row[0][2] - row[0][0] >= 0.95 * longest]
+
+
+def read_candidate(gray, box):
+    """Return one unambiguous text and its geometry. Never consult a whitelist."""
+    from .plate_text import classify
+
+    readings = _readings(gray, _rect(gray, box), preview=True)
+    choices = {}
+    for candidate in readings:
+        (shapes, separated), widths = candidate[2:4]
+        text = classify(shapes, widths, separated)
+        if text:
+            choices.setdefault(text, candidate)
+    if len(choices) == 1:
+        return next(iter(choices.items()))
+    return None, readings[0]
+
+
+def read_plate(gray, box):
+    """The admin panel may show an outline even when OCR abstains."""
+    try:
+        text, (_, quad, *_) = read_candidate(gray, box)
+    except ValueError:
+        return None, None
+    return text, (quad / gray.shape[::-1]).tolist()
 
 
 def locate(gray, box):
@@ -548,30 +628,36 @@ def _references(references):
     if not isinstance(references, Mapping) or not 1 <= len(references) <= _LIMIT:
         raise ValueError(_INVALID)
     decoded = []
+    owners = []
     for alias, sides in references.items():
         if (
             alias not in _ALIASES
             or not isinstance(sides, Mapping)
-            or set(sides) != {"front", "rear"}
+            or set(sides) not in ({"view"}, {"front", "rear"})
         ):
             raise ValueError(_INVALID)
+        if "view" in sides:
+            decoded.append(_decode(sides["view"]))
+            owners.append(alias)
+            continue
         front, rear = _decode(sides["front"]), _decode(sides["rear"])
         if _cosine(front[2], rear[2]) > 0.90:
             raise ReferenceIssue("similar")
         decoded.extend((front, rear))
+        owners.extend((alias, alias))
     glyphs, widths, bodies = (np.stack(v) for v in zip(*decoded, strict=True))
     glyphs = glyphs.astype(np.float32)
     glyphs /= np.linalg.norm(glyphs, axis=-1, keepdims=True)
     # Each row may match exactly itself and the other view of that alias.
     scores = np.einsum("ijk,ljk->ilj", glyphs, glyphs)
     grouped = _same_plate(scores, widths[:, None] - widths[None, :])
-    groups = np.arange(len(decoded)) // 2
+    groups = np.array(owners)
     same_vehicle = groups[:, None] == groups[None, :]
     if not np.array_equal(grouped, same_vehicle):
         if np.any(grouped & ~same_vehicle):
             raise ReferenceIssue("duplicate")
         raise ReferenceIssue("different")
-    return tuple(references), glyphs, widths, bodies
+    return groups, glyphs, widths, bodies
 
 
 def validate_references(references):
@@ -587,20 +673,22 @@ def match(gray, region, references):
         result = None
         for box, _, plate, width, body in _readings(gray, area):
             recognised = _same_plate(_cosine(plate, glyphs), widths - width)
-            matches = np.flatnonzero(recognised.reshape(-1, 2).any(axis=1))
+            matches = np.flatnonzero(recognised)
             if not len(matches):
                 continue
-            if len(matches) > 1:
+            alias = str(aliases[matches[0]])
+            if np.any(aliases[matches] != alias):
                 return None
-            vehicle = matches[0]
-            alias = aliases[vehicle]
-            scores = _cosine(body, bodies[2 * vehicle : 2 * vehicle + 2])
-            if max(scores) < 0.88 or abs(scores[0] - scores[1]) < 0.12:
+            rows = np.flatnonzero(aliases == alias)
+            scores = _cosine(body, bodies[rows])
+            if max(scores) < 0.88 or (
+                len(rows) == 2 and abs(scores[0] - scores[1]) < 0.12
+            ):
                 return None
-            index = int(scores[1] > scores[0])
-            if not recognised[2 * vehicle + index]:
+            index = int(np.argmax(scores))
+            if not recognised[rows[index]]:
                 return None
-            side = ("front", "rear")[index]
+            side = "view" if len(rows) == 1 else ("front", "rear")[index]
             if result is None:
                 result = (alias, side, box)
             elif (alias, side) != result[:2]:

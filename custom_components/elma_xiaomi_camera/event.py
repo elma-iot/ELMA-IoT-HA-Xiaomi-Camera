@@ -108,7 +108,8 @@ class ArrivalPolicy:
         if self._cooldown.get(alias, 0) > now:
             return None
         self._cooldown[alias] = now + _COOLDOWN
-        return f"{side}_arrival", {"vehicle": alias}
+        event = "vehicle_arrival" if side == "view" else f"{side}_arrival"
+        return event, {"vehicle": alias}
 
 
 def _process(decoder, frame, generation, profile, sample):
@@ -134,7 +135,7 @@ class VehicleArrival(EventEntity):
     _attr_available = False
 
     def __init__(self, entry, cam, policy):
-        self._attr_event_types = ["front_arrival", "rear_arrival"]
+        self._attr_event_types = ["vehicle_arrival", "front_arrival", "rear_arrival"]
         self._entry = entry
         self._cam = cam
         self._policy = policy

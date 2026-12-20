@@ -48,6 +48,7 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
             entry.runtime_data.service, cam.peer.did, cam.peer.model
         )
         self.identity = cam.identity
+        self._cam = cam
         self._entry = entry
         self.pending_view_changes = 0
         self.preparing_view = False
@@ -64,14 +65,17 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
     async def async_set(self, prop: Property, value: Value) -> None:
         """Verify every write by reading the camera setting back."""
         monitored = self._entry.options.get("plate_monitoring", {})
+        registry = getattr(getattr(self, "_cam", None), "plates", None)
         if (
             value is True
             and prop.name in AUTO_MOVEMENT
-            and isinstance(monitored, dict)
-            and self.identity in monitored
+            and (
+                (isinstance(monitored, dict) and self.identity in monitored)
+                or getattr(registry, "slots", None)
+            )
         ):
             raise HomeAssistantError(
-                "Turn off Vehicle arrivals for this camera before enabling automatic tracking."
+                "Turn off Vehicle arrivals and remove registered vehicles for this camera before enabling automatic tracking."
             )
         if (
             not self.last_update_success

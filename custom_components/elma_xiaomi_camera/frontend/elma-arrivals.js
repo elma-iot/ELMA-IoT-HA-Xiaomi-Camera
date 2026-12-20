@@ -3,6 +3,14 @@
 const API = "elma_xiaomi_camera/arrivals";
 const SETTINGS = "/config/integrations/integration/elma_xiaomi_camera";
 const SLOTS = Array.from({length:16}, (_, i) => "vehicle_" + (i + 1));
+const PLATE_SLOTS = Array.from({length:20}, (_, i) => "vehicle_" + (i + 1));
+const validPlate = value => typeof value === "string" && /^[A-Z0-9]{5,8}$/.test(value) &&
+  /[0-9]/.test(value);
+function normalizePlate(text) {
+  if (/[^A-Za-z0-9 -]/.test(text)) return "";
+  const plate = text.replace(/[ -]/g,"").toUpperCase();
+  return validPlate(plate) ? plate : "";
+}
 const STEPS = [
   ["Search area", "Outline the approach lane. Keep the garage and parked cars outside."],
   ["Far zone", "Inside the search area, mark where the plate center first comes into view."],
@@ -12,6 +20,8 @@ const STEPS = [
 const COLORS = ["#ffd24a", "#60dffe", "#8af5a2", "#ffaadb"];
 const DIRECTIONS = {down:[0,1],up:[0,-1],left:[-1,0],right:[1,0]};
 const WHOLE = [0,0,1,1];
+const completeVehicle = views => views?.includes("view") ||
+  (views?.includes("front") && views.includes("rear"));
 const normalized = value => Number.isFinite(value) && value >= 0 && value <= 1;
 const validArea = box => Array.isArray(box) && box.length === 4 && box.every(normalized) &&
   box[0] < box[2] && box[1] < box[3];
@@ -89,7 +99,27 @@ const template = `
   button.danger{color:var(--error-color,#bf4747);font-size:13px;padding:6px}
   .step{display:inline-grid;place-items:center;min-width:26px;height:26px;border-radius:50%;
     background:var(--tint);color:var(--action);font-size:14px;font-weight:650}
-  .tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px}.tabs button{padding-inline:5px}
+  #plates label{font-weight:600}
+  #plates input{min-width:0;width:100%;border:1px solid var(--line);background:var(--paper);
+    border-radius:10px;color:var(--ink);font:600 18px ui-monospace,monospace;letter-spacing:1px;
+    text-transform:uppercase;padding:12px}
+  #plates input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+  #plates input[aria-invalid=true]{border-color:var(--error-color,#c84a4a)}
+  #plateState{display:flex;align-items:center;gap:9px;font-weight:600;color:var(--sub)}
+  #plateState:before{content:"";width:10px;height:10px;border-radius:50%;background:currentColor}
+  #plateState[data-detected=true]{color:var(--ok)}
+  #regionBar{padding:8px 14px}#regionBar small{flex:1 1 225px}
+  #focus #regionBar{display:none}
+  #preview{grid-area:title;display:flex;align-items:center;gap:12px;min-width:0;
+    padding:6px 14px;border-top:1px solid var(--line);background:var(--tint)}
+  #signal{display:flex;align-items:center;gap:6px;font-size:13px;font-weight:600}
+  #signal:before{content:"";width:8px;height:8px;border-radius:50%;background:var(--sub)}
+  #signal[data-live=true]:before{background:var(--ok)}
+  #readout{display:flex;align-items:center;gap:9px;flex:1;min-width:0;flex-wrap:wrap}
+  #plate{font:650 17px ui-monospace,monospace;white-space:nowrap;letter-spacing:.4px}
+  #live{min-width:88px;padding-inline:8px}
+  #focus #title,#focus #readout small{display:none}
+  #focus #preview{border:0;background:transparent;padding-inline:8px}
   #empty{padding:42px 24px;text-align:center}#empty p{max-width:480px;margin:8px auto 0}
   .message,#warning{border-radius:12px;padding:14px 16px;margin-bottom:16px;
     background:var(--tint);border:1px solid var(--line);overflow-wrap:anywhere}
@@ -137,6 +167,10 @@ const template = `
     button,select,a{min-height:44px}
   }
   @container(max-width:560px){
+    #readout small{display:none}
+    #preview{gap:8px;padding-inline:8px}
+    #plate{font-size:15px}
+    #live{min-width:72px;font-size:13px}
     .lock,.wide{display:none}h1{font-size:17px}h2{font-size:16px}
     #status{flex-basis:100%}#grid #title{flex:1 0 52%}.source{flex:1 1 44%;padding-inline:6px}
     #grid #expand{order:-1}#grid #title{order:-2}
@@ -148,15 +182,23 @@ const template = `
     main{padding-inline:6px}#tools #fit{min-width:46px}
     #editor #tools{padding-inline:4px}.source{font-size:13px;padding-inline:3px;gap:4px}
   }
+  #enroll{width:min(440px,calc(100vw - 24px));max-height:calc(100dvh - 32px);
+    background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:16px;
+    box-shadow:0 10px 48px #0003;padding:clamp(14px,3vw,24px);overflow-wrap:anywhere}
+  #enroll::backdrop{background:#09152166}
+  @media(min-width:1040px){#enroll{margin-right:24px}}
   #focus{position:fixed;inset:0;width:100%;height:100vh;height:100dvh;max-width:none;max-height:none;
     margin:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
     border:none;overflow:hidden;overscroll-behavior:contain;color:var(--ink);background:var(--paper)}
   #focus::backdrop{background:#101b27}
   #focus #editor{display:grid;width:100%;height:100%;min-height:0;border:0;border-radius:0;
     grid-template-areas:"title tools exit" "stage stage stage" "detail detail detail";
-    grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+    grid-template-columns:minmax(0,1fr) auto auto;grid-template-rows:auto minmax(0,1fr) auto}
   #focus #bar{display:contents}#focus .source,#focus #help,#focus #clear{display:none}
-  #focus #title{grid-area:title;align-self:center;padding-left:16px;overflow-wrap:anywhere}
+  @media(max-width:480px){
+    #focus #signal{font-size:0;gap:0}
+    #focus #expand{font-size:0;gap:0;padding:6px;min-width:44px}
+  }
   #focus #expand{grid-area:exit;align-self:center;justify-self:end;margin:6px 12px 6px 0;min-height:44px}
   #focus #stage{grid-area:stage;aspect-ratio:auto;min-width:0;min-height:0;max-height:none}
   #focus #tools{grid-area:tools;border:0;gap:20px;padding:6px;justify-content:center}
@@ -176,8 +218,9 @@ const template = `
     #focus #detail{grid-template-rows:minmax(0,1fr) auto auto}
   }
   @media(max-height:520px) and (orientation:landscape){
-    #focus #editor{grid-template-areas:"stage exit" "stage tools" "stage detail";
+    #focus #editor{grid-template-areas:"title exit" "stage tools" "stage detail";
       grid-template-columns:minmax(0,1fr) clamp(184px,26vw,240px);grid-template-rows:auto auto minmax(0,1fr)}
+    #focus #signal{font-size:0;gap:0}
     #focus #title,#focus .wide,#focus #number{display:none}
     #focus #expand{justify-self:stretch;margin:6px 8px}
     #focus #tools{display:grid;justify-content:center;gap:4px;padding:0 4px 6px}
@@ -207,6 +250,7 @@ const template = `
     <button id="refresh" class="icon" aria-label="Refresh cameras" title="Refresh cameras">${icon("refresh")}</button>
     <span id="status"></span>
     <span id="fixed" role="status" hidden></span>
+    <button class="plain" id="legacy" hidden>Advanced setup</button>
     <button id="reopen" hidden>Open calibration</button>
   </div>
   <div id="warning" class="row spread" hidden>
@@ -218,7 +262,7 @@ const template = `
   </div>
   <div class="message" id="notice" role="status" aria-live="polite" hidden></div>
   <div id="empty"><h2>Calibrate a fixed driveway view</h2>
-    <p>Choose a CW700S and draw one area where arriving plates pass. Home Assistant finds the plate in each reference photo for you to confirm. Monitoring stays off during setup.</p></div>
+    <p>Select a camera to see the live feed. Park the vehicle in good light with the plate visible. You can draw a search area directly on the video.</p></div>
   <div id="grid" hidden>
     <section id="editor" aria-labelledby="title">
       <div id="bar" class="row pad"><h2 id="title" style="margin-right:auto"></h2>
@@ -226,6 +270,13 @@ const template = `
         <button id="choose" class="source">${icon("image-outline")}Choose image</button>
         <input id="file" type="file" accept="image/jpeg,image/png" hidden>
         <button id="expand" aria-haspopup="dialog" aria-expanded="false" hidden>${icon("expand")}Expand</button>
+      </div>
+      <div id="preview">
+        <span id="signal"></span>
+        <div id="readout"><small>Detected plate · experimental</small>
+          <strong id="plate" role="status" aria-label="Detected plate" aria-live="polite" aria-atomic="true">—</strong>
+        </div>
+        <button id="live">Go live</button>
       </div>
       <div id="stage">
         <div id="placeholder">
@@ -252,6 +303,10 @@ const template = `
           <button id="plus" aria-label="Zoom in">${icon("plus")}</button>
         </div>
       </div>
+      <div id="regionBar" class="row spread">
+        <small id="regionHint"></small>
+        <button id="full" class="plain">Whole frame</button>
+      </div>
       <div id="detail" class="pad stack">
         <div id="guide"><span id="number" class="step"></span>
           <div><h3 id="task" aria-live="polite"></h3><p id="hint"></p><small id="selection" hidden></small>
@@ -273,7 +328,21 @@ const template = `
         </div>
       </div>
     </section>
-    <aside>
+    <aside id="plates" aria-label="Plate registration">
+      <div class="stack">
+        <label for="slot">Vehicle</label>
+        <select id="slot"></select>
+        <label for="registration">Plate number</label>
+        <input id="registration" type="text" placeholder="ABC1234" autocomplete="off" spellcheck="false"
+          autocapitalize="characters" maxlength="16" aria-describedby="plateHint">
+        <small id="plateHint">Use 5–8 characters (A–Z or 0–9) with at least one digit. Numbers alone work too. Spaces and hyphens are optional.</small>
+        <span id="plateState" role="status" aria-describedby="plateReason"></span>
+        <small id="plateReason"></small>
+        <button id="register" class="primary" aria-haspopup="dialog">Register</button>
+        <button id="unregister" class="plain danger" hidden>Remove</button>
+      </div>
+    </aside>
+    <aside id="setup">
       <div class="stack">
         <div class="row"><span class="step">1</span><h2>Lane calibration</h2></div>
         <button id="lane" aria-pressed="true"></button>
@@ -282,8 +351,8 @@ const template = `
       <div class="stack">
         <div class="row"><span class="step">2</span><h2>Vehicle references</h2></div>
         <select id="vehicle" aria-label="Vehicle alias"></select>
-        <div class="tabs"><button id="front"></button><button id="rear"></button></div>
-        <small>Find and confirm the front and rear of the same vehicle. ELMA compares visual features without reading plate numbers.</small>
+        <button id="view"></button>
+        <small>Confirm one view per vehicle. Live plate readings are experimental and stay in the preview. Monitoring uses saved visual features.</small>
         <button id="remove" class="plain danger">Remove vehicle</button>
       </div>
       <div class="stack">
@@ -298,10 +367,26 @@ const template = `
   </div>
   <section id="next" class="pad stack" hidden>
     <h2>Enable monitoring in the integration</h2>
-    <p>${directions}. Choose this camera, the arriving side and vehicle aliases, then confirm background monitoring.</p>
+    <p>${directions}. Choose this camera and vehicle aliases, then confirm background monitoring.</p>
     <a href="${SETTINGS}">Open integration ${icon("arrow-right")}</a>
   </section>
 </main>
+<dialog id="enroll" aria-labelledby="enrollTitle" aria-describedby="enrollInfo">
+  <div class="stack">
+    <h2 id="enrollTitle"></h2>
+    <div id="enrollInfo" class="stack">
+      <p>Confirm that the vehicle is parked in view with its plate and body color visible in good light.</p>
+      <p>Home Assistant stores the plate in plain text and vehicle features in private storage. Backups may include them.</p>
+      <p>Local background monitoring uses the selected area for all vehicles on this camera. Motion tracking, human tracking, pan and tilt cruise and AI frame will stay off. Coverage may change.</p>
+      <p>A parked vehicle can still show as detected. Never use detection alone to open a gate or unlock a door.</p>
+    </div>
+    <small id="waitingLive" role="status" hidden>Waiting for live video…</small>
+    <div class="row end">
+      <button id="cancelEnrollment" autofocus>Cancel</button>
+      <button id="confirmEnrollment" class="primary">Register</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="focus" aria-label="Drawing area" aria-describedby="task hint"></dialog>`;
 
 function allowed(ha) {
@@ -340,6 +425,17 @@ async function release(ha,draft) {
   }
 }
 
+async function decodeFrame(result) {
+  if (!result?.shot || typeof result.image !== "string" || result.image.length > 2400000) throw Error();
+  const bytes = Uint8Array.from(atob(result.image),c=>c.charCodeAt(0));
+  try {
+    const bitmap = await createImageBitmap(new Blob([bytes],{type:"image/jpeg"}));
+    if (bitmap.width === result.width && bitmap.height === result.height) return bitmap;
+    bitmap.close();
+    throw Error();
+  } finally { bytes.fill(0); }
+}
+
 class ElmaArrivals extends HTMLElement {
   #ha;
   #epoch = 0;
@@ -348,6 +444,14 @@ class ElmaArrivals extends HTMLElement {
   #expiry;
   #idle;
   #raw;
+  #stream;
+  #resume = false;
+  #liveShot = false;
+  #detection;
+  #legacy = false;
+  #registrations;
+  #slot = PLATE_SLOTS[0];
+  #occupancy;
   #boxes = [];
   #candidate;
   #whole = false;
@@ -379,7 +483,8 @@ class ElmaArrivals extends HTMLElement {
     super();
     this.attachShadow({mode:"open"}).innerHTML = template;
     const $ = this.#$;
-    for (const id of ["refresh","prepare","reopen","capture","check","save","remove","delete","use","lane","front","rear",
+    for (const id of ["refresh","prepare","reopen","capture","check","save","remove","delete","use","lane","view","live",
+      "register","unregister","full","legacy",
       "choose","undo","pan","clear","minus","plus","fit","discard","expand","range","accept","adjust"]) {
       $(id).onclick = () => this.#click(id);
     }
@@ -388,10 +493,30 @@ class ElmaArrivals extends HTMLElement {
       this.#drawingMode(false);
     };
     $("camera").onchange = () => this.#select($("camera").value);
-    $("vehicle").onchange = () => this.#edit("front",$("vehicle").value);
+    $("slot").onchange = () => {
+      if (this.#busy || !PLATE_SLOTS.includes($("slot").value)) return;
+      this.#slot = $("slot").value;
+      this.#loadNumber();
+      this.#message("");
+    };
+    $("registration").oninput = () => this.#renderRegistration();
+    $("registration").onblur = () => {
+      const value = normalizePlate($("registration").value);
+      if (value) $("registration").value = value;
+    };
+    $("registration").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) $("register").click(); };
+    $("cancelEnrollment").onclick = () => $("enroll").close();
+    $("enroll").onclose = () => { if (!$("enroll").open) $("enrollTitle").textContent = ""; };
+    $("confirmEnrollment").onclick = () => {
+      if (!$("enroll").open || $("confirmEnrollment").disabled || !this.#canEnroll()) return;
+      const plate = normalizePlate($("registration").value);
+      $("enroll").close();
+      if (plate) this.#request("register",{vehicle:this.#slot,plate,box:this.#searchArea(),confirm:true});
+    };
+    $("vehicle").onchange = () => this.#edit("view",$("vehicle").value);
     $("direction").onchange = () => { this.#message(""); this.#paint(); };
     $("advanced").onchange = () => {
-      if (this.#busy || this.#mode !== "lane") return;
+      if (this.#busy || this.#draft?.watch || this.#mode !== "lane") return;
       if (this.#boxes.length > 1 && !confirm("Keep the search area and discard the other drawn rectangles?")) {
         $("advanced").checked = this.#advanced;
         return;
@@ -462,11 +587,18 @@ class ElmaArrivals extends HTMLElement {
   #navigation = () => location.pathname === this.#path ? this.#start() : this.#leave();
   #visibility = () => {
     if (document.hidden) {
+      this.#resume = !!this.#stream && !this.#stream.stopping;
+      this.#pause(true);
       this.#stopPolling();
+      this.#forgetNumbers();
       this.#wipe();
     } else {
       this.#start();
+      if (this.#busy) return;
+      if (!this.#legacy && this.#draft) return this.#request("slots");
       this.#poll();
+      if (this.#resume) this.#play();
+      this.#resume = false;
     }
   };
   #start = () => {
@@ -489,6 +621,8 @@ class ElmaArrivals extends HTMLElement {
   };
   #close() {
     ++this.#epoch;
+    this.#resume = false;
+    this.#stopFrames();
     this.#stopPolling();
     this.#readiness = undefined;
     clearTimeout(this.#idle);
@@ -497,6 +631,9 @@ class ElmaArrivals extends HTMLElement {
     this.#draft = this.#selected = undefined;
     this.#capturing = this.#dirty = this.#busy = false;
     this.#mode = "lane";
+    this.#legacy = false;
+    this.#slot = PLATE_SLOTS[0];
+    this.#forgetNumbers();
     this.#advanced = false;
     this.#alias = SLOTS[0];
     this.#$("direction").value = "down";
@@ -505,7 +642,12 @@ class ElmaArrivals extends HTMLElement {
     this.#wipe();
   }
   #wipe() {
+    if (this.#$("enroll").open) this.#$("enroll").close();
+    this.#$("enrollTitle").textContent = "";
     clearTimeout(this.#expiry);
+    this.#liveShot = false;
+    this.#detection = undefined;
+    this.#occupancy = undefined;
     this.#fitScale = 0;
     this.#raw?.close();
     this.#raw = this.#shot = undefined;
@@ -528,7 +670,9 @@ class ElmaArrivals extends HTMLElement {
     notice.hidden = !text;
   }
   #discard() {
-    return !(this.#dirty || this.#shot) || confirm("Discard unsaved work for this camera?");
+    return !(this.#dirty || this.#boxes.length || this.#candidate || (this.#shot && !this.#liveShot) ||
+        (!this.#legacy && this.#registrations && (this.#whole || this.#numberEdited()))) ||
+      confirm("Discard unsaved work for this camera?");
   }
   #select(value) {
     if (this.#busy || !this.#discard()) {
@@ -538,11 +682,11 @@ class ElmaArrivals extends HTMLElement {
     this.#close();
     this.#message("");
     this.#selected = this.#cameras.find(cam=>cam.id === value);
-    if (this.#selected && !this.#selected.monitoring) this.#request("open",{camera:value});
-    else this.#poll();
+    if (this.#selected) this.#request(this.#selected.monitoring ? "watch" : "open",{camera:value});
     this.#render();
   }
   #edit(mode,alias=this.#alias) {
+    if (this.#draft?.watch) return;
     if (mode !== this.#mode || alias !== this.#alias) {
       if (this.#busy || !SLOTS.includes(alias) || ((this.#candidate || this.#boxes.length) &&
           !confirm("Switch selection? The photo stays open, but unconfirmed markings will be discarded."))) {
@@ -563,7 +707,82 @@ class ElmaArrivals extends HTMLElement {
     this.#$("editor").scrollIntoView({block:"nearest"});
   }
   #searchArea() {
-    return this.#boxes[0] ?? (this.#whole ? WHOLE : this.#draft?.region ?? WHOLE);
+    const region = this.#legacy ? this.#draft?.region : this.#registrations?.region;
+    return this.#boxes[0] ?? (this.#whole ? WHOLE : region ?? WHOLE);
+  }
+  #forgetNumbers() {
+    this.#registrations = this.#occupancy = undefined;
+    this.#$("registration").value = "";
+    this.#$("slot").replaceChildren();
+    this.#renderRegistration();
+  }
+  #loadNumber() {
+    this.#$("registration").value = this.#registrations?.slots[this.#slot] ?? "";
+    this.#renderRegistration();
+  }
+  #canEnroll() {
+    return this.#liveShot && this.#stream && !this.#stream.waiting &&
+      !this.#stream.stopping && !document.hidden;
+  }
+  #numberEdited() {
+    const text = this.#$("registration").value;
+    return (normalizePlate(text) || text.trim()) !== (this.#registrations?.slots[this.#slot] ?? "");
+  }
+  #readOccupancy(result) {
+    this.#occupancy = result?.available === true && Array.isArray(result.detected) &&
+      result.detected.every(alias=>PLATE_SLOTS.includes(alias)) ? result.detected : undefined;
+  }
+  #setSlots(result) {
+    if (!result?.slots || typeof result.slots !== "object" || Array.isArray(result.slots) ||
+        !Object.entries(result.slots).every(([k,v])=>PLATE_SLOTS.includes(k) && validPlate(v)) ||
+        !validArea(result.region)) throw Error();
+    this.#registrations = {slots:result.slots,region:result.region};
+    this.#readOccupancy(result);
+    const dropdown = this.#$("slot");
+    dropdown.replaceChildren(...PLATE_SLOTS.map((key,i)=>
+      new Option("Vehicle " + (i+1) + (result.slots[key] ? " · Registered" : ""),key)));
+    dropdown.value = this.#slot;
+    this.#loadNumber();
+  }
+  #renderRegistration() {
+    const $ = this.#$, state = $("plateState"), input = $("registration");
+    const saved = this.#registrations?.slots[this.#slot], plate = normalizePlate(input.value);
+    const disabled = this.#busy || !this.#registrations || this.#legacy;
+    const edited = this.#numberEdited();
+    const live = this.#canEnroll(), known = saved && !edited && live && !!this.#occupancy;
+    const detected = known && this.#occupancy.includes(this.#slot);
+    const status = !known ? "Unavailable" : detected ? "Detected" : "Clear";
+    if (state.textContent !== status) state.textContent = status;
+    state.dataset.detected = String(!!detected);
+    const reason = !this.#registrations ? "Waiting for vehicle settings." :
+      !live ? "A live camera view is required to register or update." :
+      !saved || edited ? "Park in view with the plate visible. Good lighting is required to capture the vehicle’s color and appearance." :
+      !known ? "Waiting for live monitoring status." : "Based on the saved search area.";
+    if ($("plateReason").textContent !== reason) $("plateReason").textContent = reason;
+    $("slot").disabled = input.disabled = disabled;
+    input.setAttribute("aria-invalid",String(!!input.value.trim() && !plate));
+    $("register").disabled = $("confirmEnrollment").disabled = disabled || !plate || !live;
+    $("waitingLive").hidden = !!live;
+    $("register").textContent = saved ? "Update" : "Register";
+    $("unregister").hidden = !saved;
+    $("unregister").disabled = disabled || !saved;
+  }
+  #changeRegistration(remove) {
+    if (this.#legacy || !this.#registrations || document.hidden) return;
+    const vehicle = this.#slot, saved = this.#registrations.slots[vehicle];
+    const label = "Vehicle " + vehicle.slice(8) + " on " + this.#selected.name;
+    if (remove) {
+      if (saved && confirm("Remove " + label + " and stop monitoring this registration?")) {
+        this.#request("unregister",{vehicle,confirm:true});
+      }
+      return;
+    }
+    // window.confirm blocks the preview loop and can expire the live reader.
+    const $ = this.#$;
+    if (!normalizePlate($("registration").value) || !this.#canEnroll()) return;
+    $("confirmEnrollment").textContent = saved ? "Update" : "Register";
+    $("enrollTitle").textContent = $("confirmEnrollment").textContent + " " + label + "?";
+    $("enroll").showModal();
   }
   #matchesSelection(found) {
     return found && this.#shot && found.shot === this.#shot && found.draft === this.#draft?.draft &&
@@ -587,7 +806,7 @@ class ElmaArrivals extends HTMLElement {
     button.setAttribute("aria-expanded",String(expanded));
     button.title = expanded ? "Exit focus (Esc)" : "Expand drawing area";
     button.innerHTML = expanded ? icon("collapse") + "Exit focus" : icon("expand") + "Expand";
-    if (this.isConnected && !document.hidden && this.#shot && !this.#selected?.monitoring) {
+    if (this.isConnected && !document.hidden && this.#shot) {
       button.focus({preventScroll:true});
     }
     this.#paint();
@@ -597,17 +816,48 @@ class ElmaArrivals extends HTMLElement {
     if (id === "expand" && $("focus").open) return this.#drawingMode(false);
     if (!this.#active || this.#busy || !allowed(this.#ha) || $(id).disabled) return;
     if (id === "refresh") {
-      if (this.#selected) this.#poll(true);
+      if (!this.#legacy && this.#draft && !this.#registrations) this.#request("slots");
+      else if (this.#selected) this.#poll(true);
       else this.#request("list");
       return;
     }
-    if (id === "reopen" && !this.#draft && this.#readiness?.monitoring === false) {
-      return this.#request("open",{camera:this.#selected.id});
+    if (id === "reopen" && !this.#draft && this.#readiness) {
+      return this.#request(this.#readiness.monitoring ? "watch" : "open",{camera:this.#selected.id});
     }
     if (!this.#draft) return;
+    if (id === "register" || id === "unregister") return this.#changeRegistration(id === "unregister");
+    if (id === "full" && !this.#legacy) {
+      this.#whole = true;
+      this.#boxes = [];
+      this.#pan = false;
+      this.#message("");
+      return this.#scale(1);
+    }
+    if (id === "legacy" && !this.#draft.watch) {
+      if (!this.#discard()) return;
+      this.#legacy = !this.#legacy;
+      this.#mode = "lane";
+      this.#advanced = false;
+      this.#message("");
+      if (this.#legacy) {
+        this.#forgetNumbers();
+        this.#pause(true);
+        this.#wipe();
+      } else {
+        this.#close();
+        this.#select($("camera").value);
+      }
+      return;
+    }
+    if (id === "live") {
+      if (this.#stream) return this.#pause();
+      this.#message("");
+      return this.#play();
+    }
+    if (id === "expand") { if (this.#shot) this.#drawingMode(true); return; }
+    if (!this.#legacy && !["undo","pan","minus","plus","fit"].includes(id)) return;
     const vehicle = this.#alias;
     switch(id) {
-      case "expand": if (this.#shot && !this.#selected.monitoring) this.#drawingMode(true); return;
       case "prepare": {
         if (!this.#canPrepare()) return;
         const question = "Set fixed view for " + this.#selected.name + "?\n\n" +
@@ -618,9 +868,9 @@ class ElmaArrivals extends HTMLElement {
         return;
       }
       case "discard": $("camera").value = ""; return this.#select("");
-      case "front": case "rear": case "lane": return this.#edit(id);
+      case "view": case "lane": return this.#edit(id);
       case "choose": return $("file").click();
-      case "undo": this.#boxes.pop(); this.#paint(); this.#message(""); return this.#render();
+      case "undo": this.#boxes.pop(); this.#whole = false; this.#paint(); this.#message(""); return this.#render();
       case "range":
         this.#whole = !this.#whole || this.#boxes.length > 0;
         this.#boxes = [];
@@ -637,12 +887,12 @@ class ElmaArrivals extends HTMLElement {
           this.#request("accept",{shot:this.#shot,candidate:this.#candidate.key});
         }
         return;
-      case "clear": this.#message(""); return this.#wipe();
+      case "clear": this.#pause(true); this.#message(""); return this.#wipe();
       case "pan": this.#pan = !this.#pan; return this.#render();
       case "plus": case "minus": case "fit":
         return this.#scale(id === "fit" ? 1 : this.#zoom * (id === "plus" ? 1.5 : 1/1.5));
       case "remove":
-        if (confirm("Remove both views of " + vehicle + " from this draft?")) this.#request("remove",{vehicle});
+        if (confirm("Remove " + vehicle + " from this draft?")) this.#request("remove",{vehicle});
         return;
       case "delete":
         if (confirm("Permanently delete this camera’s saved calibration and all its vehicle references?")) this.#request("delete");
@@ -663,6 +913,131 @@ class ElmaArrivals extends HTMLElement {
     clearTimeout(this.#timer);
     this.#reading = undefined;
   }
+  #stopFrames() {
+    clearTimeout(this.#stream?.next);
+    clearTimeout(this.#stream?.stale);
+    this.#stream = undefined;
+  }
+  #pause(discard=false) {
+    const stream = this.#stream;
+    if (!stream) return;
+    if (discard) this.#stopFrames();
+    if (stream.stopping) return;
+    // A live response replaces the server's shot. Finish decoding any in-flight
+    // frame before freezing, so the canvas and the next action use the same shot.
+    stream.stopping = true;
+    clearTimeout(stream.next);
+    clearTimeout(stream.stale);
+    const ha = this.#ha, draft = this.#draft.draft, epoch = this.#epoch;
+    this.#lastCall = this.#lastCall.then(async ()=>{
+      if (epoch !== this.#epoch || !allowed(ha)) return;
+      try {
+        await ha.callApi("POST",API,{action:"pause",draft});
+      } catch (error) {
+        if (epoch === this.#epoch && !this.#denied(error)) {
+          this.#message("Could not confirm the preview stopped. Check the connection.",true);
+        }
+      }
+    }).finally(()=>{
+      if (this.#stream === stream) {
+        this.#stopFrames();
+        this.#render();
+      }
+    });
+    this.#renderPreview();
+  }
+  #expiryTimer() {
+    clearTimeout(this.#expiry);
+    this.#expiry = setTimeout(()=>{
+      this.#pause(true);
+      this.#wipe();
+      this.#message("Still expired. Resume live or choose a new image.");
+    },180000);
+  }
+  #play() {
+    if (!this.#draft || this.#stream || this.#busy || this.#candidate ||
+        !this.#active || document.hidden || !allowed(this.#ha)) return;
+    if (this.#shot && !this.#liveShot) {
+      if (this.#boxes.length && !confirm("Discard these image markings and open the live camera?")) return;
+      this.#wipe();
+    }
+    const stream = this.#stream = {failures:0,waiting:true};
+    this.#detection = this.#occupancy = undefined;
+    this.#render();
+    this.#paint();
+    this.#frame(stream);
+  }
+  #frame(stream) {
+    const current = () => this.#stream === stream && this.isConnected && this.#active &&
+      !document.hidden && allowed(this.#ha);
+    this.#lastCall = this.#lastCall.then(async ()=>{
+      if (!current() || stream.stopping || this.#busy) return;
+      const box = this.#searchArea();
+      stream.nextAt = performance.now()+334;
+      const result = await this.#ha.callApi("POST",API,{action:"live",draft:this.#draft.draft,box});
+      if (!current()) return;
+      const bitmap = await decodeFrame(result);
+      if (!current()) { bitmap.close(); return; }
+      const first = stream.waiting;
+      stream.failures = 0;
+      stream.waiting = false;
+      clearTimeout(stream.stale);
+      this.#raw?.close();
+      this.#raw = bitmap;
+      this.#shot = result.shot;
+      this.#liveShot = true;
+      this.#expiryTimer();
+      const corners = validCorners(result.corners) ? result.corners : undefined;
+      if (!this.#legacy) this.#readOccupancy(result);
+      const plate = corners && validPlate(result.plate)
+        ? result.plate : undefined;
+      const previous = this.#detection;
+      this.#detection = box === this.#searchArea() ? {box,corners,plate,
+        confirmed:!!plate && previous?.box === box && previous.plate === plate} : undefined;
+      if (!stream.stopping) stream.stale = setTimeout(()=>{
+        if (!current()) return;
+        this.#detection = undefined;
+        stream.waiting = true;
+        this.#paint();
+      },4000);
+      if (first) this.#render();
+      this.#paint();
+    }).catch(error=>{
+      if (!current() || this.#denied(error)) return;
+      this.#detection = undefined;
+      stream.waiting = true;
+      this.#paint();
+      if (stream.stopping || ++stream.failures >= 3) {
+        this.#pause(true);
+        this.#wipe();
+        this.#message("Live preview unavailable. Check the camera and try Go live again.",true);
+      }
+    }).finally(()=>{
+      if (current()) this.#scheduleFrame();
+    });
+  }
+  #scheduleFrame() {
+    const stream = this.#stream;
+    if (!stream || stream.stopping || this.#busy || document.hidden) return;
+    clearTimeout(stream.next);
+    const wait = stream.failures ? 1000*stream.failures : Math.max(0,stream.nextAt - performance.now());
+    stream.next = setTimeout(()=>this.#frame(stream),wait);
+  }
+  #renderPreview() {
+    const $ = this.#$, stream = this.#stream;
+    if (this.#detection && this.#detection.box !== this.#searchArea()) this.#detection = undefined;
+    const reading = this.#drag?.box || this.#candidate ? undefined : this.#detection;
+    const value = reading?.confirmed ? reading.plate : reading?.plate ? "Checking…" :
+      reading?.corners ? "Unclear" : reading ? "No plate" : "—";
+    if ($("plate").textContent !== value) $("plate").textContent = value;
+    const signal = stream?.stopping ? "Pausing" : stream?.waiting ? (this.#shot ? "Delayed" : "Connecting") :
+      stream ? "Live" : this.#shot ? (this.#liveShot ? "Paused" : "Still") : "Offline";
+    if ($("signal").textContent !== signal) $("signal").textContent = signal;
+    $("signal").dataset.live = String(signal === "Live");
+    $("live").textContent = stream ? "Pause" : this.#liveShot ? "Resume" : "Go live";
+    $("live").disabled = this.#busy || !!stream?.stopping || !!this.#candidate;
+    if (!this.#legacy) this.#renderRegistration();
+  }
   #canPrepare() {
     const info = this.#readiness;
     return !!this.#draft && !this.#selected.monitoring && info?.id === this.#selected.id &&
@@ -681,13 +1056,14 @@ class ElmaArrivals extends HTMLElement {
       info ? "Fixed view required" : info === null ? "Settings unavailable · retrying" : "Checking settings…";
     if ($("fixed").textContent !== label) $("fixed").textContent = label;
     $("fixed").dataset.ready = String(!!info?.fixed);
-    $("reopen").hidden = !!this.#draft || this.#busy || info?.monitoring !== false;
+    $("reopen").hidden = !!this.#draft || this.#busy || !info;
+    $("reopen").textContent = info?.monitoring ? "Open preview" : "Open calibration";
     const reasons = info && !info.fixed ? info.reasons.join(" ") : "";
     $("warning").hidden = !reasons;
     if ($("reasons").textContent !== reasons) $("reasons").textContent = reasons;
     const suggested = !!reasons && !!info.can_prepare && !info.monitoring;
-    $("automatic").hidden = !suggested;
-    $("prepare").hidden = !suggested || !this.#draft;
+    $("prepare").hidden = !suggested || !this.#draft || !this.#legacy;
+    $("automatic").hidden = !suggested || !this.#legacy;
     $("prepare").disabled = !this.#canPrepare();
   }
   #acceptStatus(result) {
@@ -707,7 +1083,9 @@ class ElmaArrivals extends HTMLElement {
     this.#readiness = result;
     if (this.#selected.monitoring !== result.monitoring) {
       this.#selected.monitoring = result.monitoring;
-      this.#render();
+      this.#close();
+      this.#$("camera").value = "";
+      this.#message("Monitoring changed. Select the camera again to open the current view.");
     }
   }
   #denied(error) {
@@ -751,13 +1129,24 @@ class ElmaArrivals extends HTMLElement {
 
   async #request(action,extra={},file) {
     if (this.#busy || !this.#active || !allowed(this.#ha)) return;
-    if (this.#selected?.monitoring) return;
+    const opening = action === "open" || action === "watch";
+    const registration = ["slots","register","unregister"].includes(action);
+    if (this.#selected?.monitoring && action !== "watch" && !registration) return;
+    if (registration && (!this.#draft || this.#legacy || document.hidden)) return;
+    // Enrollment needs the live reader to sample the vehicle in color. Stop
+    // fetching UI frames while the server uses that reader, without releasing it.
+    const enrolling = action === "register";
+    if (enrolling && !this.#canEnroll()) return;
+    if (enrolling) clearTimeout(this.#stream.next);
+    const freeze = !!this.#stream && !enrolling;
+    if (registration && freeze && !this.#stream.stopping) this.#resume = true;
+    if (freeze) this.#pause(action === "upload");
     clearTimeout(this.#timer);
     const ha = this.#ha, epoch = this.#epoch, $ = this.#$;
     const current = () => this.#active && this.isConnected && epoch === this.#epoch && allowed(this.#ha);
     const body = {action,...extra};
     if (this.#draft) body.draft = this.#draft.draft;
-    // A candidate is single-use and bound to this exact draft, photo and side.
+    // A candidate is single-use and bound to this exact draft, photo and vehicle.
     // A failed acceptance leaves the still in place for a fresh search.
     if (this.#candidate && action !== "check") {
       this.#candidate = undefined;
@@ -774,17 +1163,23 @@ class ElmaArrivals extends HTMLElement {
         if (!current() || document.hidden) return;
       }
       await this.#lastCall;
-      if (!current() || (this.#capturing && document.hidden)) return;
-      if (body.shot && (body.shot !== this.#shot || document.hidden)) return;
+      if (!current() || ((this.#capturing || registration) && document.hidden)) return;
+      if (enrolling && !this.#canEnroll()) {
+        return this.#message("Wait for the live camera view to recover, then try again.",true);
+      }
+      if ("shot" in body) {
+        if (!this.#shot || document.hidden || (!freeze && body.shot !== this.#shot)) return;
+        body.shot = this.#shot;
+      }
       const call = Promise.resolve(ha.callApi("POST",API,body));
       this.#lastCall = call.then(result=>{
-        if (!current() && action === "open") return release(ha,result?.draft);
+        if (!current() && opening) return release(ha,result?.draft);
       },()=>{});
       const result = await call;
       if (!current()) {
         return;
       }
-      if (action !== "list") {
+      if (action !== "list" && action !== "slots") {
         clearTimeout(this.#idle);
         this.#idle = setTimeout(()=>{
           this.#close();
@@ -799,25 +1194,26 @@ class ElmaArrivals extends HTMLElement {
         $("camera").replaceChildren(new Option("Select a CW700S",""),
           ...this.#cameras.map(cam=>new Option(cam.name,cam.id)));
         if (!this.#cameras.length) this.#message("No eligible CW700S cameras found in this integration.");
+      } else if (registration) {
+        if (document.hidden) return;
+        this.#setSlots(result);
+        if (action === "register") {
+          this.#boxes = [];
+          this.#whole = false;
+          this.#message("Registration saved. Home Assistant is monitoring locally.");
+        } else if (action === "unregister") this.#message("Registration removed.");
       } else if (action === "capture" || action === "upload") {
         // The server replaced the previous still only once a new one was ready.
         if (this.#capturing) this.#wipe();
         if (document.hidden) return;
-        if (!result.shot || typeof result.image !== "string" || result.image.length > 2400000) throw Error();
-        const bytes = Uint8Array.from(atob(result.image),c=>c.charCodeAt(0));
-        const bitmap = await createImageBitmap(new Blob([bytes],{type:"image/jpeg"}));
-        bytes.fill(0);
-        if (!current() || document.hidden || bitmap.width !== result.width || bitmap.height !== result.height) {
+        const bitmap = await decodeFrame(result);
+        if (!current() || document.hidden) {
           bitmap.close();
-          if (current() && !document.hidden) throw Error();
           return;
         }
         this.#shot = result.shot;
         this.#raw = bitmap;
-        this.#expiry = setTimeout(()=>{
-          this.#wipe();
-          this.#message("Still expired. Capture or choose a new image.");
-        },180000);
+        this.#expiryTimer();
       } else if (action === "prepare") {
         this.#acceptStatus(result);
         if (this.#readiness?.fixed) this.#message("Fixed view confirmed. Check framing before monitoring.",false,true);
@@ -836,15 +1232,13 @@ class ElmaArrivals extends HTMLElement {
         this.#left = this.#top = 0;
       } else {
         if (!result.draft || !result.vehicles || typeof result.lane !== "boolean" ||
+            !!result.watch !== (action === "watch") ||
             (result.lane && !validArea(result.region))) throw Error();
         this.#draft = result;
         this.#dirty = ["area","lane","accept","remove"].includes(action);
-        if (action === "open" || action === "delete") this.#mode = "lane";
-        if (action === "accept" && this.#mode === "front" && !result.vehicles[this.#alias]?.includes("rear")) {
-          this.#mode = "rear";
-        }
-        if (action === "lane" || action === "area") this.#mode = "front";
-        if (action === "area" && this.#shot === extra.shot) {
+        if (opening || action === "delete") this.#mode = "lane";
+        if (action === "lane" || action === "area") this.#mode = "view";
+        if (action === "area" && this.#shot === body.shot) {
           // The original expiry is unchanged. A vehicle already in the lane
           // can be enrolled without requesting the same frame twice.
           this.#boxes = [];
@@ -856,7 +1250,7 @@ class ElmaArrivals extends HTMLElement {
         if (action === "save") {
           this.#message("Calibration saved. Confirm monitoring separately in the integration.");
           $("next").scrollIntoView({block:"nearest"});
-        } else if (action === "area") this.#message("Arrival area added to the draft. Use this view or choose another photo for the front plate.");
+        } else if (action === "area") this.#message("Arrival area added. Find the vehicle plate in this frame, resume live or choose another photo.");
         else if (action === "delete") this.#message("Saved calibration deleted.");
         else if (this.#dirty) this.#message("Draft updated. Save calibration to keep your changes.");
       }
@@ -864,7 +1258,22 @@ class ElmaArrivals extends HTMLElement {
       if (current() && !this.#denied(error)) this.#message(file ? "Unable to use this image. Choose a smaller JPEG or PNG." :
         "Unable to complete that step. Check your connection or refresh the camera list.",true);
     } finally {
-      if (current()) { this.#capturing = this.#busy = false; this.#render(); this.#paint(); this.#poll(); }
+      if (current()) {
+        this.#capturing = this.#busy = false;
+        this.#render();
+        this.#paint();
+        if (opening && this.#draft) {
+          this.#resume = true;
+          if (!document.hidden) this.#request("slots");
+        } else {
+          this.#poll();
+          if (enrolling) this.#scheduleFrame();
+          if (registration && this.#resume && !document.hidden) {
+            this.#resume = false;
+            this.#play();
+          }
+        }
+      }
     }
   }
 
@@ -886,17 +1295,26 @@ class ElmaArrivals extends HTMLElement {
     this.setAttribute("aria-busy",String(busy));
     $("camera").disabled = !this.#active || busy || !this.#cameras.length;
     this.#renderReadiness();
-    $("grid").hidden = !draft || cam?.monitoring;
+    const watch = !!draft?.watch, simple = !this.#legacy;
+    $("grid").hidden = !draft;
+    $("editor").dataset.simple = String(simple);
+    $("setup").hidden = $("capture").hidden = $("choose").hidden = $("detail").hidden = $("clear").hidden = simple;
+    $("plates").hidden = $("regionBar").hidden = !simple;
+    $("legacy").hidden = !draft || watch;
+    $("legacy").disabled = busy;
+    $("legacy").textContent = simple ? "Advanced setup" : "Plate registration";
+    this.#renderPreview();
     if ($("grid").hidden) this.#candidate = undefined;
     if (!this.#shot || $("grid").hidden) this.#drawingMode(false);
     $("expand").hidden = !this.#shot;
     $("expand").disabled = busy && !$("focus").open;
     $("empty").hidden = !!draft || !!cam || !this.#active;
-    $("next").hidden = !(cam?.monitoring || (draft?.saved && !this.#dirty));
+    $("next").hidden = simple || !(cam?.monitoring || (draft?.saved && !this.#dirty));
     $("next").querySelector("h2").textContent = cam?.monitoring ? "Manage monitoring" : "Enable monitoring in the integration";
     $("next").querySelector("p").textContent = directions + (cam?.monitoring
       ? ". Choose this camera, select Off and save before editing its calibration. Return here to recheck the camera."
-      : ". Choose this camera, the arriving side and vehicle aliases, then confirm background monitoring. Enabling monitoring automatically turns off active movement modes. They stay off and may affect coverage.");
+      : ". Choose this camera and vehicle aliases, then confirm background monitoring. Enabling monitoring automatically turns off active movement modes. They stay off and may affect coverage.");
+    $("status").hidden = simple;
     $("status").textContent = busy ? "Working…" : !cam ? "" : cam.monitoring ? "Monitoring on" :
       this.#dirty ? "Unsaved changes" : draft?.saved ? "Saved profile" : draft ? "New profile" : "Setup unavailable";
     $("status").dataset.ready = String(!busy && !this.#dirty && !!draft?.saved);
@@ -904,19 +1322,27 @@ class ElmaArrivals extends HTMLElement {
     const alias = this.#alias, sides = draft.vehicles[alias] || [];
     const lane = this.#mode === "lane", photo = !!this.#shot;
     const advanced = lane && this.#advanced, found = !!this.#matchesSelection(this.#candidate);
-    const complete = SLOTS.filter(v=>["front","rear"].every(s=>draft.vehicles[v]?.includes(s))).length;
+    const complete = SLOTS.filter(v=>completeVehicle(draft.vehicles[v])).length;
     const partial = Object.values(draft.vehicles).length > complete;
     const ready = draft.lane && complete > 0 && !partial;
     const n = this.#boxes.length, done = n === (advanced ? 4 : 1);
     const count = n + (done ? 0 : 1);
     const vehicle = "Vehicle " + alias.slice(8);
-    $("title").textContent = lane ? "Lane setup" : vehicle + " · " + this.#mode;
+    $("title").textContent = simple ? "Plate detection" : lane ? "Lane setup" : vehicle + " · Reference";
     $("captureLabel").textContent = this.#capturing ? "Capturing…" : "Capture still";
     $("prompt").textContent = this.#capturing ? "Waiting for a fresh frame. Temporary failures retry automatically." :
+      this.#stream ? "Connecting to the camera…" : simple ? "Choose Go live to open the camera." :
       lane ? "Use a full, uncropped view of the approach lane." :
-      "Use a clear " + this.#mode + " view with the plate and surrounding bodywork visible.";
+      "Use a clear view with the plate and surrounding bodywork visible.";
     $("placeholder").hidden = photo;
-    $("image").hidden = $("tools").hidden = $("help").hidden = !photo;
+    $("image").hidden = !photo;
+    $("image").setAttribute("aria-describedby",simple ? "regionHint" : "task hint");
+    $("tools").hidden = $("help").hidden = !photo;
+    const full = this.#searchArea().every((coord,i)=>coord===WHOLE[i]);
+    $("full").disabled = busy || !photo || full;
+    $("regionHint").textContent = (full ? "Whole frame." : "Selected area.") +
+      " Drag to change the search area for all vehicles on this camera. " +
+      (this.#whole || n ? "Register or update to save it." : "Pinch or use ± to zoom.");
     $("number").textContent = found || (lane && done) ? "✓" : lane ? String(count) : "2";
     $("number").dataset.candidate = String(found);
     $("number").style.setProperty("--marker",COLORS[count-1]);
@@ -925,8 +1351,8 @@ class ElmaArrivals extends HTMLElement {
       lane ? (done ? ["Check direction","Point from far to near. ELMA sets both zones and the landmark."] :
         draft.lane && photo ? ["Review the lane","The dashed rectangles show the current layout. Draw a new area to replace it."] :
         ["Draw one arrival area","Include the full path of the arriving plate. Keep parked vehicles and the garage outside."]) :
-      found ? ["Check the highlighted plate", "Confirm only if the outline matches the " + this.#mode + " plate of " + alias + ". Otherwise adjust and retry."] :
-      ["Find the " + this.#mode + " plate", n ? "Search inside your rectangle. Drag again to replace it." :
+      found ? ["Check the highlighted plate", "Confirm only if the outline matches the plate of " + alias + ". Otherwise adjust and retry."] :
+      ["Find the vehicle plate", n ? "Search inside your rectangle. Drag again to replace it." :
         whole ? "Search the whole photo, or draw a broad area around one vehicle." :
         "The dashed lane is selected. For a parked vehicle, choose Whole photo or draw a different area."];
     $("task").textContent = (!done && advanced ? count + " of 4 · " : "") + step[0];
@@ -941,20 +1367,19 @@ class ElmaArrivals extends HTMLElement {
     this.#sizeHint();
     $("vehicle").replaceChildren(...SLOTS.map(v=>{
       const refs = draft.vehicles[v] ?? [];
-      return new Option(v + (refs.length === 2 ? " · Complete" : refs.length ? " · 1 of 2" : ""),v);
+      return new Option(v + (completeVehicle(refs) ? " · Complete" : refs.length ? " · Incomplete" : ""),v);
     }));
     $("vehicle").value = alias;
-    for (const side of ["front","rear"]) {
-      $(side).textContent = (side === "front" ? "Front" : "Rear") + (sides.includes(side) ? " ✓" : "");
-      $(side).setAttribute("aria-pressed",String(this.#mode === side));
-    }
+    $("view").textContent = completeVehicle(sides) ? "Replace vehicle reference" : "Add vehicle reference";
+    $("view").setAttribute("aria-pressed",String(!lane));
     $("lane").textContent = draft.lane ? "Review arrival area ✓" : "Mark arrival area";
     $("lane").setAttribute("aria-pressed",String(lane));
     $("saveHint").textContent = !draft.lane ? (advanced ? "Mark all four rectangles to define the lane." : "Mark the arrival area and choose a direction.") :
-      partial ? "Complete both views or remove any unfinished vehicles." :
-      !complete ? "Add both views for at least one vehicle." :
-      complete + (complete === 1 ? " vehicle ready" : " vehicles ready") + " · Both views marked";
-    for (const id of ["capture","choose","vehicle","front","rear","lane","clear","discard","fit"]) $(id).disabled = busy;
+      partial ? "Replace or remove incomplete vehicle references." :
+      !complete ? "Confirm a reference for at least one vehicle." :
+      complete + (complete === 1 ? " vehicle ready" : " vehicles ready");
+    for (const id of ["capture","choose","vehicle","view","lane","clear","discard"]) $(id).disabled = busy || simple;
+    $("fit").disabled = busy;
     $("remove").hidden = !sides.length;
     $("remove").disabled = $("delete").disabled = busy;
     $("delete").hidden = !draft.saved;
@@ -969,8 +1394,8 @@ class ElmaArrivals extends HTMLElement {
     $("range").textContent = !n && this.#whole ? "Restore lane area" : "Whole photo";
     $("accept").hidden = $("adjust").hidden = !found;
     $("accept").disabled = $("adjust").disabled = !found || busy;
-    $("accept").textContent = "Confirm " + this.#mode;
-    $("undo").disabled = busy || found || !n;
+    $("accept").textContent = "Confirm vehicle";
+    $("undo").disabled = busy || found || (!n && !(simple && this.#whole));
     $("fit").textContent = (Math.round(this.#zoom * 10)/10) + "×";
     $("minus").disabled = $("pan").disabled = busy || this.#zoom <= 1;
     $("plus").disabled = busy || this.#zoom >= 10;
@@ -1032,12 +1457,21 @@ class ElmaArrivals extends HTMLElement {
     }
     ctx.restore();
   }
-  #outline(ctx,{x,y,width,height,w,h}) {
-    const points = this.#candidate.corners.map(([u,v])=>[x+u*width,y+v*height]);
+  #outline(ctx,{x,y,width,height,w,h},corners,review) {
+    const points = corners.map(([u,v])=>[x+u*width,y+v*height]);
     const polygon = new Path2D();
     polygon.moveTo(...points[0]);
     for (const p of points.slice(1)) polygon.lineTo(...p);
     polygon.closePath();
+    if (!review) {
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = "#08111d";
+      ctx.stroke(polygon);
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#52ffcb";
+      ctx.stroke(polygon);
+      return;
+    }
     const shade = new Path2D(polygon);
     shade.rect(0,0,w,h);
     ctx.fillStyle = "#08111d80";
@@ -1060,6 +1494,7 @@ class ElmaArrivals extends HTMLElement {
   }
   #paint() {
     if (!this.#raw) return;
+    this.#renderPreview();
     this.#sizeHint();
     const {w,h,width,height,x,y} = this.#view();
     if (!w || !h) return;
@@ -1072,14 +1507,18 @@ class ElmaArrivals extends HTMLElement {
     ctx.setLineDash([]);
     ctx.clearRect(0,0,w,h);
     ctx.drawImage(this.#raw,x,y,width,height);
-    if (this.#matchesSelection(this.#candidate)) return this.#outline(ctx,{x,y,width,height,w,h});
+    if (this.#matchesSelection(this.#candidate)) return this.#outline(ctx,{x,y,width,height,w,h},this.#candidate.corners,true);
+    if (this.#detection?.corners && !this.#drag?.box) this.#outline(ctx,{x,y,width,height},this.#detection.corners,false);
     const boxes = [...this.#boxes];
     if (this.#drag?.box) boxes[boxes.length-(this.#drag.edit ? 1 : 0)] = this.#drag.box;
-    const lane = this.#mode === "lane", preview = !boxes.length;
-    if (preview && this.#draft?.lane && !this.#whole && !(lane && this.#advanced)) {
+    const lane = this.#legacy && this.#mode === "lane", preview = !boxes.length;
+    if (preview && !this.#legacy && this.#searchArea().some((n,i)=>n!==WHOLE[i])) {
+      boxes.push(this.#searchArea());
+      ctx.setLineDash([8,5]);
+    } else if (preview && this.#legacy && this.#draft?.lane && !this.#whole && !(lane && this.#advanced)) {
       const {region,outside,approach,anchor} = this.#draft;
       boxes.push(region);
-      if (lane && [outside,approach,anchor].every(validArea)) boxes.push(outside,approach,anchor);
+      if (lane && !this.#stream && !this.#draft.watch && [outside,approach,anchor].every(validArea)) boxes.push(outside,approach,anchor);
       ctx.setLineDash([8,5]);
     }
     boxes.forEach(([a,b,r,s],i)=>{
@@ -1090,8 +1529,8 @@ class ElmaArrivals extends HTMLElement {
       ctx.lineWidth = 2;
       ctx.strokeStyle = ctx.fillStyle = COLORS[i];
       ctx.strokeRect(l,t,bw,bh);
-      if (lane && !this.#advanced && !preview) this.#arrow(ctx,l,t,bw,bh);
-      if (lane && (this.#advanced || preview)) {
+      if (lane && !this.#advanced && !preview && !this.#detection?.corners) this.#arrow(ctx,l,t,bw,bh);
+      if (lane && (this.#advanced || (preview && !this.#stream && !this.#draft.watch))) {
         ctx.font = "600 13px system-ui";
         const full = (i+1)+" · "+STEPS[i][0];
         const title = ctx.measureText(full).width+28 < bw ? full : String(i+1);

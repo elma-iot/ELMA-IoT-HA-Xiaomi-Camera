@@ -1,4 +1,4 @@
-"""One ephemeral, full-size calibration photo. No recording or file output."""
+"""Ephemeral native calibration frames. No recording or file output."""
 
 from __future__ import annotations
 
@@ -6,11 +6,13 @@ import asyncio
 import base64
 import time
 import warnings
+from contextvars import Context
 from io import BytesIO
 
 import av
 
 from .pictures import VIDEO, VideoDecoder
+from .plate_text import EnrollmentIssue
 from .wire.hub import random_access
 
 _MAX_BYTES = 1_800_000
@@ -19,6 +21,8 @@ _TIMEOUT = 15
 _ATTEMPTS = 3
 _DECODE_LIMIT = 8
 _FRESH = 2
+_LIVE_IDLE = 4
+_LIVE_INTERVAL = 1 / 3
 _UNAVAILABLE = "Calibration image unavailable"
 _INVALID = "Invalid calibration image"
 
@@ -54,6 +58,189 @@ def _convert(image):
         gray = image.to_ndarray(format="gray")
         with image.to_image() as color:
             return gray, _preview(color)
+
+
+def _live_result(image, box):
+    """The display, plate outline and calibration still all use the same frame."""
+    from . import plate_vision
+
+    gray, jpeg = _convert(image)
+    try:
+        plate, corners = plate_vision.read_plate(gray, box)
+    except Exception:  # noqa: BLE001 - optional recognition must not leak details
+        plate, corners = None, None
+    return gray, jpeg, plate, corners
+
+
+class LivePreview:
+    """One draft's silent reader, latest decoded frame and on-demand analysis."""
+
+    def __init__(self, hass, cam):
+        self._hass = hass
+        self._hub = cam.hub
+        self._epoch = self._hub.control_epoch
+        self._worker = self._timer = self._latest = self._frames = None
+        self._closed = self._busy = False
+        self._due = 0.0
+        self._ready = asyncio.Event()
+
+    @property
+    def closed(self):
+        return self._closed
+
+    def close(self):
+        """Invalidate a pending result immediately, even if it is in the executor."""
+        if self._closed:
+            return
+        self._closed = True
+        self._latest = self._frames = None
+        self._ready.set()
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+        if self._worker and self._worker is not asyncio.current_task(
+            loop=self._worker.get_loop()
+        ):
+            self._worker.cancel()
+
+    async def wait_closed(self):
+        """Wait for the hub context manager to release this reader."""
+        if self._worker:
+            await asyncio.shield(asyncio.gather(self._worker, return_exceptions=True))
+
+    def _current(self, arrived, source):
+        if self._epoch != self._hub.control_epoch:
+            raise ValueError(_UNAVAILABLE)
+        return (
+            not self._closed
+            and self._hub.streaming
+            and source == self._hub.generation
+            and time.monotonic() - arrived <= _FRESH
+        )
+
+    async def _run(self):
+        """Decode interdependent frames in order. Never queue work for OCR."""
+        try:
+            decoder = VideoDecoder()
+            async with self._hub.subscribe(monitor=True) as frames:
+                self._frames = frames
+                async for arrived, frame in frames:
+                    if self._closed or self._epoch != self._hub.control_epoch:
+                        break
+                    if frame.codec not in VIDEO:
+                        continue
+                    if time.monotonic() - arrived > _FRESH:
+                        frames.reset()
+                        continue
+                    generation = frames.generation
+                    source = self._hub.generation
+                    image = await self._hass.async_add_executor_job(
+                        _decode, decoder, frame, generation
+                    )
+                    if (
+                        image is not None
+                        and generation == frames.generation
+                        and self._current(arrived, source)
+                    ):
+                        self._latest = (
+                            arrived,
+                            source,
+                            generation,
+                            frame.timestamp_ms,
+                            image,
+                        )
+                        self._ready.set()
+        except Exception:  # noqa: BLE001 - no native or camera errors in task logs
+            return
+        finally:
+            self.close()
+
+    async def next_frame(self, box):
+        """Display the preview with a result computed from that same image."""
+        return (
+            await self.next_sample(
+                box, _live_result, _LIVE_INTERVAL, allow_backlog=True
+            )
+        )[-1]
+
+    async def async_reference(self, box, plate):
+        """Enroll only from a fresh, native color image of this camera."""
+
+        def reference(image, region):
+            from .plate_vehicle import enroll
+
+            try:
+                return enroll(image, region, plate)
+            except EnrollmentIssue as exc:
+                return exc.reason
+            except ValueError:
+                # A miss must not close the live preview or leak detector details.
+                return None
+
+        for _ in range(3):
+            result = (await self.next_sample(box, reference, _LIVE_INTERVAL))[-1]
+            if type(result) is not str:
+                break
+        if type(result) is str:
+            raise EnrollmentIssue(result)
+        if result is None:
+            raise ValueError(_UNAVAILABLE)
+        return result
+
+    async def next_sample(
+        self, box, process, interval, *, allow_backlog=False, background=False
+    ):
+        """Run one bounded operation on the latest native frame, outside HA's loop."""
+        if self._busy or self._closed:
+            raise ValueError(_UNAVAILABLE)
+        self._busy = True
+        if self._timer:
+            self._timer.cancel()
+            self._timer = None
+        loop = asyncio.get_running_loop()
+        try:
+            if self._epoch % 2 or self._epoch != self._hub.control_epoch:
+                raise ValueError(_UNAVAILABLE)
+            if self._worker is None:
+                self._worker = asyncio.create_task(
+                    self._run(), name="elma-calibration-preview", context=Context()
+                )
+            # A persistent subscriber must leave reconnect and authentication
+            # backoff to the hub, even when a camera is offline for minutes.
+            async with asyncio.timeout(None if background else _TIMEOUT):
+                while not self._closed:
+                    if (delay := self._due - loop.time()) > 0:
+                        await asyncio.sleep(delay)
+                    await self._ready.wait()
+                    if self._closed:
+                        break
+                    self._ready.clear()
+                    arrived, source, generation, stamp, image = self._latest
+                    self._latest = None
+                    if not self._current(arrived, source):
+                        continue
+                    self._due = loop.time() + interval
+                    result = await self._hass.async_add_executor_job(
+                        Context().run, process, image, box
+                    )
+                    if self._current(arrived, source) and (
+                        allow_backlog or generation == self._frames.generation
+                    ):
+                        if not background:
+                            self._timer = loop.call_later(
+                                _LIVE_IDLE, self.close, context=Context()
+                            )
+                        return arrived, (source, generation), stamp, result
+                    del result, image
+        except asyncio.CancelledError:
+            self.close()
+            raise
+        except Exception:  # noqa: BLE001 - sanitize conversion and timeout errors
+            self.close()
+            raise ValueError(_UNAVAILABLE) from None
+        finally:
+            self._busy = False
+        raise ValueError(_UNAVAILABLE)
 
 
 async def async_capture(hass, cam, check=None):

@@ -12,7 +12,14 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
 )
 
-from . import arrival_setup, auto_update, control_coordinator, enrollment, plate_store
+from . import (
+    arrival_setup,
+    auto_update,
+    control_coordinator,
+    enrollment,
+    plate_registry,
+    plate_store,
+)
 from .account import AccountService, identity, restore
 from .const import (
     DEFAULT_AUDIO,
@@ -54,6 +61,7 @@ class CameraBinding:
     controls: control_coordinator.ControlCoordinator | None = None
     siren: object | None = None
     speaker: object | None = None
+    plates: object | None = None
 
 
 @dataclass(slots=True, repr=False)
@@ -62,7 +70,14 @@ class AccountData:
     cameras: tuple[CameraBinding, ...]
 
     async def close(self, event=None):
+        readers = []
+        for cam in self.cameras:
+            registry = getattr(cam, "plates", None)
+            if registry:
+                registry.active = False
+                readers.append(registry.presence.async_close())
         await asyncio.gather(
+            *readers,
             *(
                 cam.siren.async_shutdown()
                 for cam in self.cameras
@@ -186,11 +201,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     for cam in cameras:
         cam.controls = await control_coordinator.async_create(hass, entry, cam)
+        if cam.peer.model == MODEL_700SA:
+            await plate_registry.async_setup(hass, entry, cam)
     if entry.options.get("experimental_talk") or entry.options.get(
         "experimental_outdoor_talk"
     ):
         setup_talk(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
+    for cam in cameras:
+        if cam.plates and cam.plates.active and cam.plates.slots:
+            cam.plates.presence.changed()
     arrival_setup.register(hass, entry)
     await async_register_overlay(hass, entry)
     return True
@@ -207,4 +227,5 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
         await SessionStore(hass, entry.unique_id).remove()
         for key in entry.data.get("cameras", ()):
             await plate_store.async_forget(hass, key)
+            await plate_registry.async_forget(hass, key)
         await auto_update.remove(hass, entry)

@@ -120,7 +120,7 @@ class Approach:
             or alias not in _ALIASES
             or now < self._cooldown.get(alias, 0.0)
             or type(side) is not str
-            or side not in _SIDES
+            or side not in (*_SIDES, "view")
             or self._side not in ("either", side)
             or not _valid(box)
         ):

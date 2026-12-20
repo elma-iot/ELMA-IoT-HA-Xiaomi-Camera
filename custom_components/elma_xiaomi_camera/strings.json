@@ -82,16 +82,16 @@
       },
       "vehicle_arrivals": {
         "title": "Vehicle arrivals (experimental)",
-        "description": "First open [Vehicle arrivals](/elma-vehicle-arrivals) in Home Assistant to mark a fixed view and register vehicles. Then return here and select the CW700S to monitor. Monitoring starts off on every camera. Visual matching uses front and rear references and cannot read unknown plate numbers.",
+        "description": "For plate detection, open [Vehicle arrivals](/elma-vehicle-arrivals) and register a vehicle in the live view. The experimental preview may show unknown plate numbers while open. Home Assistant saves only registered numbers and vehicle appearance and color references locally. Use detections for notifications only.\n\nAdvanced visual matching is separate. Select a CW700S here to manage an existing arrival profile.",
         "data": {
           "camera": "Camera"
         }
       },
       "vehicle_arrival_mode": {
         "title": "Vehicle arrivals for {camera}",
-        "description": "Use [Vehicle arrivals]({profile}) to mark the lane and register both views of each vehicle. Select the arrival direction and known vehicles here. Choose Off before editing the calibration.\n\nWhen you enable monitoring, Home Assistant turns off Motion tracking, Human tracking, Cruise and AI frame to keep the view fixed. Detection settings stay unchanged. Any settings turned off stay off even if setup fails or you later stop monitoring.\n\nVideo continues when the dashboard is closed. Home Assistant matches locally and renews video grants through Xiaomi. Use events for notifications only. Saving briefly interrupts camera streams.",
+        "description": "Advanced visual matching uses a saved arrival profile. Select the known vehicles to monitor. To register a plate number instead, open [Vehicle arrivals]({profile}).\n\nWhen you enable visual monitoring, Home Assistant turns off Motion tracking, Human tracking, Cruise and AI frame to keep the view fixed. Detection settings stay unchanged. Any settings turned off stay off even if setup fails or you later stop monitoring.\n\nVideo continues when the dashboard is closed. Home Assistant matches locally and renews video grants through Xiaomi. Use events for notifications only. Saving briefly interrupts camera streams.",
         "data": {
-          "side": "Plate reference view on arrival",
+          "side": "Visual monitoring",
           "vehicles": "Enrolled vehicles to match",
           "confirm": "Allow background video monitoring and turn off automatic camera movement"
         }
@@ -148,7 +148,7 @@
       "vehicle_busy": "Another setup request is running for this camera. Wait for it to finish, then review the settings and confirm again.",
       "vehicle_fixed_view": "Could not verify a fixed view. Make sure the camera is enabled and connected. Open Vehicle arrivals to check Motion tracking, Human tracking, Cruise and AI frame. Any settings already turned off remain off.",
       "vehicle_selection": "Select at least one enrolled vehicle.",
-      "vehicle_profile": "No usable calibration. Open Vehicle arrivals in the Home Assistant sidebar, save the lane and both vehicle views, then reopen Configure. Choose Off before editing a saved calibration."
+      "vehicle_profile": "No saved visual profile is available. To register a plate number, open Vehicle arrivals in the Home Assistant sidebar."
     },
     "abort": {
       "vehicle_changed": "The camera, its profile or its monitoring settings changed. Reopen Vehicle arrivals to review the current choices.",

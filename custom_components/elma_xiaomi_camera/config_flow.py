@@ -51,18 +51,20 @@ _SIDES = {
     "rear": "Rear reference view",
     "either": "Front or rear reference view",
 }
+_MONITORING = {"off": "Off", "either": "On · fixed view"}
 
 
 async def _profile_info(hass, cam):
-    """Only a digest and numbered, non-identifying aliases enter the flow."""
+    """Review the profile format, digest and numbered aliases without descriptors."""
     from .plate_profiles import async_profile_info
 
     try:
-        digest, aliases = await async_profile_info(hass, cam)
+        digest, aliases, *mode = await async_profile_info(hass, cam)
     except (OSError, ValueError):
         return None
     if (
-        type(digest) is not str
+        (mode and (len(mode) != 1 or type(mode[0]) is not bool))
+        or type(digest) is not str
         or not _SHA256.fullmatch(digest)
         or type(aliases) is not list
         or not 1 <= len(aliases) <= len(_VEHICLES)
@@ -70,6 +72,8 @@ async def _profile_info(hass, cam):
         or len(set(aliases)) != len(aliases)
     ):
         return None
+    if mode and mode[0]:
+        return digest, tuple(aliases), True
     return digest, tuple(aliases)
 
 
@@ -575,6 +579,9 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
             saved = {}
         side = saved.get("side")
         aliases = info[1] if info else ()
+        # Preserve filters on paired profiles. A new slot has only one view.
+        paired = len(info) == 2 if info else side in ("front", "rear")
+        modes = _SIDES if paired else _MONITORING
         previous = saved.get("vehicles", aliases)
         vehicles = [
             v for v in aliases if isinstance(previous, (list, tuple)) and v in previous
@@ -582,7 +589,7 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
         errors = {} if info else {"base": "vehicle_profile"}
         if user_input is not None:
             side = user_input.get("side")
-            if type(side) is not str or side not in _SIDES:
+            if type(side) is not str or side not in modes:
                 return self.async_abort(reason="vehicle_changed")
             if side == "off":
                 return self._save_vehicle(key, None)
@@ -615,8 +622,8 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
                     )
         fields = {
             vol.Required(
-                "side", default=side if type(side) is str and side in _SIDES else "off"
-            ): vol.In(_SIDES)
+                "side", default=side if type(side) is str and side in modes else "off"
+            ): vol.In(modes)
         }
         if aliases:
             fields[vol.Optional("vehicles", default=vehicles)] = (

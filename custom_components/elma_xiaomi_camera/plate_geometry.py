@@ -155,7 +155,7 @@ def quadrilaterals(gray, area, minimum, maximum, min_height):
     seen = []
     # A compressed border can cross several gray levels. Only the geometry
     # search uses these thresholds. The full-resolution ink test is separate.
-    for threshold in (90, 120, 168):
+    for threshold in (90, 120, 168, 64):
         for rough, sizes in _components(roi, threshold):
             w, h = sizes.reshape(2, 2).mean(axis=0)
             if (

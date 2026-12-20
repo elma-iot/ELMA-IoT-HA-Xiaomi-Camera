@@ -396,6 +396,15 @@ async def async_read(hass, cam):
     return digest, profile
 
 
+def has_single_view(profile):
+    """A mixed calibration also needs monitoring independent of plate side."""
+    return any("view" in refs for refs in profile["vehicles"].values())
+
+
 async def async_profile_info(hass, cam):
+    """Keep the original pair for legacy profiles. Flag single views in the same read."""
     digest, profile = await async_read(hass, cam)
-    return digest, sorted(profile["vehicles"], key=lambda s: int(s[8:]))
+    aliases = sorted(profile["vehicles"], key=lambda s: int(s[8:]))
+    if has_single_view(profile):
+        return digest, aliases, True
+    return digest, aliases

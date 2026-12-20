@@ -4,9 +4,9 @@
 
 View supported Xiaomi Home cameras in Home Assistant using a directly authorized owner account. Each camera has a native camera entity, connection status, response time and a reconnect button. Available settings depend on the camera model.
 
-**Alpha · 0.2.0a8** · [Download the installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-0.2.0a8.zip) · [Release notes](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/tag/v0.2.0a8) · [Privacy and security](SECURITY.md)
+**Alpha · 0.2.0a9** · [Download the installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a9/elma_xiaomi_camera-0.2.0a9.zip) · [Release notes](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/tag/v0.2.0a9) · [Privacy and security](SECURITY.md)
 
-[Upgrade](#upgrade-to-alpha-8) · [Check, automate or roll back updates](#manage-versions) · [Vehicle arrivals](#vehicle-arrivals) · [Camera overlay and YAML](#camera-overlay) · [Standalone controls](#experimental-controls) · [Dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-dashboard-0.2.0a8.zip)
+[Upgrade](#upgrade-to-alpha-9) · [Check, automate or roll back updates](#manage-versions) · [Vehicle arrivals](#vehicle-arrivals) · [Camera overlay and YAML](#camera-overlay) · [Standalone controls](#experimental-controls) · [Dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a9/elma_xiaomi_camera-dashboard-0.2.0a9.zip)
 
 Streaming requires a Xiaomi cloud grant. Home Assistant receives encrypted video directly from the camera over your LAN. No separate streaming service, developer account or vendor application binary is required. This is an independent community integration. Xiaomi can change or withdraw access to the consumer service.
 
@@ -26,27 +26,23 @@ Use the Xiaomi account that **owns** the cameras. Shared devices are excluded. C
 
 1. In HACS, open the menu in the upper right and select **Custom repositories**.
 2. Paste `https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera` and select **Integration** as the type. Choose **Add**.
-3. Find **ELMA-IoT Xiaomi Camera** in HACS and select **Download**. Choose `v0.2.0a8` for the experimental controls. If HACS hides prereleases, see the update instructions below.
+3. Find **ELMA-IoT Xiaomi Camera** in HACS and select **Download**. Choose `v0.2.0a9` for the experimental controls. If HACS hides prereleases, see the update instructions below.
 4. Restart Home Assistant Core when it is safe to interrupt your automations. Refresh the browser.
 
 This is a [HACS custom repository](https://www.hacs.xyz/docs/faq/custom_repositories/). Adding it to HACS does not sign you in to Xiaomi.
 
-### Upgrade to Alpha 8
+### Upgrade to Alpha 9
 
-Alpha 8 simplifies [Vehicle arrivals](#vehicle-arrivals). Draw one broad arrival area and point the arrow along the car's path. ELMA places the zones and selects a visual landmark. **Find plate** detects the corners of an angled plate in a reference photo. Check the highlighted outline and confirm the vehicle and side. Existing saved calibrations still work with the original four-box layout.
-
-Alpha 7 gives [Vehicle arrivals](#vehicle-arrivals) a full-width editor with **Expand** for precision drawing. You can adjust the last box by its corners, check the source pixel dimensions and get specific guidance if a reference fails. **Capture still** retries temporary frame errors on the same video reader. This update includes automatic fixed-view setup from Alpha 6.
-
-Alpha 6 refreshes the fixed-view warning in [Vehicle arrivals](#vehicle-arrivals) and identifies the settings blocking setup. Confirming monitoring automatically disables active movement modes on the selected CW700S. To prepare it before calibration, use **Set fixed view**. Review coverage first. Disabled modes stay off. Installing the update alone makes no camera setting changes.
+[Vehicle arrivals](#vehicle-arrivals) now opens a silent live preview when you select a CW700S. You can register up to 20 vehicles per camera. Each sensor requires a matching number, a car in view and similar bodywork and color. The models run locally. Installation alone does not register vehicles or change camera settings. Existing advanced profiles remain available.
 
 Since Alpha 4, push-to-talk sends microphone audio over Home Assistant's existing secure WebSocket. This keeps speech uploads out of the queue for video requests. The video player and your camera preferences stay the same. No new dashboard resource is needed for `custom:elma-camera`. After the upgrade, refresh each browser tab. If you use the separate `custom:elma-push-to-talk` card, update its two JavaScript files too. See [video delay and playback settings](#reducing-live-video-delay).
 
 **Upgrading from Alpha 2 or earlier?** Check any automations using the left and right buttons. Alpha 3 swaps the original horizontal directions. Cameras already using the older swap keep their direction. The new default zoom can affect all viewers of a PTZ-enabled CW700S. Use `zoom: digital` to limit changes to the browser.
 
-On Alpha 2 through 7, enable the [HACS prerelease switch](https://www.hacs.xyz/docs/use/entities/switch/) for this repository and refresh its information. Back up Home Assistant. Open the gear beside the ELMA hub and select **Check for updates**. Review **v0.2.0a8** and confirm. Automatic updates skip alpha releases. For a direct HACS upgrade, follow these steps.
+On Alpha 2 through 8, enable the [HACS prerelease switch](https://www.hacs.xyz/docs/use/entities/switch/) for this repository and refresh its information. Back up Home Assistant. Open the gear beside the ELMA hub and select **Check for updates**. Review **v0.2.0a9** and confirm. Automatic updates skip alpha releases. For a direct HACS upgrade, follow these steps.
 
 1. Back up Home Assistant. Keep the existing integration entry and camera entities.
-2. In HACS, open **ELMA-IoT Xiaomi Camera → ⋮ → Update information**. Select **Redownload → Need a different version?** and choose **v0.2.0a8**. If this is your first HACS download, select **Download**. If the tag is hidden, use the versioned manual ZIP below.
+2. In HACS, open **ELMA-IoT Xiaomi Camera → ⋮ → Update information**. Select **Redownload → Need a different version?** and choose **v0.2.0a9**. If this is your first HACS download, select **Download**. If the tag is hidden, use the versioned manual ZIP below.
 3. Restart Core when it is safe to interrupt automations and refresh the browser. Check an existing live view before enabling new controls.
 4. Open **Settings → Devices & services → ELMA-IoT Xiaomi Camera → Configure → Camera preferences**. Select specific cameras for each feature. New controls start disabled, including on cameras added later. Saving the options reloads the integration and interrupts its current streams.
 
@@ -54,73 +50,57 @@ See [HACS version selection](https://www.hacs.xyz/docs/use/repositories/dashboar
 
 ### Manual installation
 
-Back up your Home Assistant configuration first. Extract the [installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-0.2.0a8.zip) to a temporary directory. Replace the old component folder with the ZIP's `custom_components/elma_xiaomi_camera` folder in your Home Assistant configuration directory under `custom_components`. Verify that `/config/custom_components/elma_xiaomi_camera/manifest.json` exists. Keep a copy of any older version outside the component directory. Restart Core when safe.
+Back up your Home Assistant configuration first. Extract the [installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a9/elma_xiaomi_camera-0.2.0a9.zip) to a temporary directory. Replace the old component folder with the ZIP's `custom_components/elma_xiaomi_camera` folder in your Home Assistant configuration directory under `custom_components`. Verify that `/config/custom_components/elma_xiaomi_camera/manifest.json` exists. Keep a copy of any older version outside the component directory. Restart Core when safe.
 
 ## Vehicle arrivals
 
-**Experimental · CW700S only (`isa.camera.700sa`).** The integration update includes the setup panel and the local matcher. No separate install, dashboard resource, manual file transfer or cloud OCR account is needed. Monitoring starts off on every device.
+**Experimental on CW700S (`isa.camera.700sa`).** Use the numbered sensors for notifications. A parked vehicle can match, and similar cars, a photograph or a replay can fool a camera. **Keep gate, garage and lock authorization independent.** A number above the preview is only a reading. It cannot turn a sensor on by itself.
 
-ELMA compares a bright, single-row, seven-character Azerbaijani plate and nearby bodywork with enrolled front and rear photos. It reports a numbered vehicle slot and matching view. It cannot read an arbitrary plate number or find a vehicle from typed text. A copied plate, a similar vehicle, a replay or a mislabeled reference can lead to a false match. **Test with notifications only. Keep door, gate and lock controls independent.** The event path passed tests with synthetic video. Real-world accuracy and Raspberry Pi 5 performance remain unverified.
+### Register a vehicle
 
-### Set up one camera
+1. Update to **v0.2.0a9**, restart Home Assistant Core when safe and refresh the browser. Open **Vehicle arrivals** in the sidebar as an administrator over HTTPS. Keep the existing integration entry. No extra app, OCR account, dashboard resource or model download is needed.
+2. Select a camera. The silent preview starts automatically. Park the vehicle in the intended view, with its plate, bumper and body visible in good color lighting. Use a fixed view. There is no lane or front/rear step for this sensor.
+3. The whole picture is searched by default. Optionally drag **one rectangle** on the live image where the plate should appear. Keep unrelated traffic and parking spaces outside. A smaller area reduces processing. The detector uses surrounding pixels in the full frame to check the car. Use **Expand** for precision.
+4. Check the reading above the video against the actual plate. The reader supports bright, single-row plates with **5–8 characters**, A–Z and 0–9, including at least one digit. Spaces and hyphens are ignored. Leading zeroes are kept. Expect mistakes with closely shaped letters and digits. If it is unclear, try a larger, sharper view with just one plate.
+5. On the right select **Vehicle 1** through **Vehicle 20**, enter its plate and choose **Register**. Confirm only while the intended car is visible. ELMA checks a fresh live frame and can retry twice. If confirmed, fixed-view setup can turn off Motion tracking, Human tracking, Pan and tilt cruise and AI frame on this camera. These changes stay off even after removal or a partial failure. Review coverage first.
+6. Successful registration starts monitoring on that camera, even when the panel is closed. **Update** replaces the selected reference. The last saved search rectangle applies to all slots on the same camera. Register separately for each camera angle. **Remove** deletes the selected registration and its sensor. Remove all slots to stop this monitoring.
 
-1. Install **v0.2.0a8** in HACS, restart Core when safe and refresh the browser. Keep your existing ELMA entry. Open Home Assistant over HTTPS as an administrator. Select **Vehicle arrivals** in the sidebar. A link also appears under **Settings → Devices & services → ELMA-IoT Xiaomi Camera → Configure → Vehicle arrivals (experimental)**.
-2. Select the CW700S by its ELMA camera number. Check that it is on and aimed at the arrival lane. If the panel lists active movement modes, choose **Set fixed view** and confirm before marking the lane. ELMA turns off only active switches among **Motion tracking**, **Human tracking**, **Pan and tilt cruise** and **AI frame**. This can change coverage. Motion, human and movement detection can stay on. Check the framing again after setup.
-3. Choose **Capture still** for a fresh image at the stream's native resolution or **Choose image** for a local JPEG or PNG. Keep the entire view without browser borders or cropping. Stills expire after three minutes. Inactive drafts expire after 15 minutes.
-4. Draw **one broad rectangle** over the path where an arriving plate is visible before parking. Exclude the garage, parked vehicles and unrelated traffic. Use **Expand** for more drawing space. Set **Arrival** to the direction the plate moves across the picture as the car comes in. Check the arrow and select **Use area**. ELMA creates both zones and picks a landmark outside the rectangle.
-5. In **Vehicle references**, choose a slot and **Front** or **Rear**. Load a full photo of that side. Choose **Find plate**. ELMA looks in the arrival area by default. If the car is parked outside it, use **Whole photo** or drag a broad box around the car. Check that all four highlighted corners follow the correct plate and select **Confirm front** or **Confirm rear**. If the outline is wrong, select **Adjust area**. Repeat for the other side. Both views are required even with front-only monitoring.
-6. Repeat for additional vehicles, up to 16 per camera. Assign the same slot to the same vehicle across the account and keep different vehicles in different slots. Use **Test match** with a different image of the same lane. Check the reported slot and side. Also try a different car. A still cannot trigger an arrival. If references fail validation, try a sharper, better-lit view.
-7. Select **Save calibration**, then **Open integration**. Select the gear beside the hub → **Vehicle arrivals (experimental)**. Choose the camera, the arriving side and the slots to monitor. For a car driving nose-first into a garage, select **Front reference view**. Confirm background monitoring and automatic movement shutdown, then submit. Saving options reloads the integration and briefly interrupts its streams. Repeat separately for a second camera.
-8. Look for **Vehicle arrival** on that camera's device page. To edit or delete a saved calibration, choose **Off** in the same options first. Return to the sidebar panel and refresh the camera list. Stopping monitoring preserves the profile. **Delete saved calibration** removes the profile for that camera.
+### Use the sensor
 
-### Review the area
+On the camera device page, find **Vehicle 1 detected** (or the selected slot). The panel turns green after two fresh matching observations. Both require an exact normalized plate read, a car classification, matching visual features around the masked plate, and similar color across several body panels. A readable plate with an unclear car or unreliable paint color is insufficient. Infrared and low light can prevent a match. The result is a visual estimate and cannot establish unique vehicle identity.
 
-**Review arrival area** shows the planned zones and landmark on a still. The arrow should point from where the approaching plate appears toward its position just before parking. The first and last 40% of the area form the two zones. The middle 20% separates them. Keep both zones large enough to follow the moving plate. Check that the landmark falls on a stationary, textured feature such as brickwork. A single image cannot show which objects move over time.
+| Panel | Home Assistant state | Meaning |
+| --- | --- | --- |
+| Detected | `on` | The slot has a confirmed recent match. |
+| Clear | `off` | No confirmed match, or about four seconds of fresh video without another hit. |
+| Unavailable | `unavailable` | Monitoring has no reliable data, for example while reconnecting or when the fixed view is unverified. |
 
-If the camera cannot see the approach, choose a suitable view before calibrating. A parked car can provide a reference photo even if the parking space is outside the lane. For an unusual path or an unsuitable landmark, choose **Advanced · draw four rectangles** to mark the search area, far zone, near zone and landmark manually.
-
-### If a capture or selection fails
-
-- **No fresh frame** means the camera did not supply a usable still in time. ELMA tries up to three keyframes within 15 seconds on one silent video reader. It stops on camera movement or loss of access. When capture fails, the previous still and markings remain available until the original expiry. Check the connection and wait for the view to settle before trying again.
-- **No clear plate** means the detector could not isolate a single usable plate. Keep the bumper and lights visible in the original photo. Include a single vehicle in the search area. Aim for a plate at least 96 × 20 source pixels, preferably 140 pixels wide or more. Smaller, angled plates can be detected but matching is less reliable, especially as a vehicle changes distance. Browser zoom only changes the display.
-
-### Check the fixed view
-
-**Fixed view ready** means the camera is on and all four automatic movement modes read as off. Check the image yourself to verify the angle. While the panel is visible, it checks Home Assistant's latest settings about every 10 seconds. If you changed settings in Xiaomi Home, use the refresh icon beside the camera selector to request a fresh reading without discarding the draft. Repeated clicks within 15 seconds share the last check. If a setting is unavailable, check connectivity and refresh before trying again.
-
-Enabling monitoring also prepares the selected camera automatically, even if you skipped **Set fixed view**. ELMA checks the camera before making changes and verifies each change. If confirmation fails, new monitoring stays off. **Any modes already disabled stay off**, even after stopping monitoring. To restore them, stop monitoring for that camera and turn them back on in the camera settings. Opening the panel, refreshing it or restarting Home Assistant never switches them off automatically.
-
-### What triggers an event
-
-A vehicle must progress through the far zone and then the near zone with at least two advancing sightings in each. A parked vehicle, a departure, a change of side or an appearance only in the near zone cannot complete that sequence. The filter waits for two seconds without a confident match before arming after a reset. Each vehicle slot has a 30-second cooldown across cameras in the same account entry. Reloading clears the cooldown and requires a fresh clear interval.
-
-Monitoring keeps local video running with the dashboard closed and uses CPU, memory and LAN bandwidth. The existing Xiaomi connection still needs viewing grants. ELMA blocks its automatic tracking controls for a monitored camera. An external app can still move it. View changes, poor visibility, glare, obstruction of the landmark, stream gaps, quick crossings and slow decoding can all prevent a match. An external settings change may take until the next property read to appear, normally five minutes. If the view changes permanently, turn the feature off and recalibrate.
-
-### Example notification
-
-Replace both example entity IDs with those on the selected device pages. Use a single ID for one camera. Home Assistant can retain the slot, event type and time in history. The event type is `front_arrival` or `rear_arrival` according to the matched reference, even when monitoring either view.
+Copy the actual entity ID from Home Assistant. This example only sends a notification after a transition from Clear to Detected. A parked car may be detected again after a missed reading. Test day and night, and confirm different vehicles stay clear.
 
 ```yaml
-alias: Notify on a known front arrival
+alias: Vehicle 1 notification
 triggers:
-  - trigger: event.received
-    target:
-      entity_id:
-        - event.camera_1_vehicle_arrival
-        - event.camera_2_vehicle_arrival
-    options:
-      event_type:
-        - front_arrival
-conditions:
-  - condition: template
-    value_template: "{{ trigger.to_state.attributes.vehicle in ['vehicle_1', 'vehicle_2'] }}"
+  - trigger: state
+    entity_id: binary_sensor.camera_1_vehicle_1_detected
+    from: "off"
+    to: "on"
 actions:
   - action: persistent_notification.create
     data:
-      title: Vehicle approaching
-      message: "{{ trigger.to_state.attributes.vehicle }} approached on {{ trigger.entity_id }}."
-mode: queued
+      title: Vehicle detected
+      message: Vehicle 1 was detected by the driveway camera.
+mode: single
 ```
+
+### Processing and privacy
+
+The integration runs a compact character classifier and a converted [MobileNet v1 model](https://www.kaggle.com/models/tensorflow/mobilenet-v1/tfLite/0-50-160) locally using NumPy. The reader samples frames, so the preview is slower than normal playback. Continuous monitoring uses camera bandwidth and host CPU. Start with one camera and a small search area. Raspberry Pi 5 throughput and accuracy on moving cars have not been measured.
+
+Preview frames and readings are temporary. Entered numbers are stored as **plain text** in private Home Assistant storage with the camera's search area and visual features. Treat backups as sensitive. The integration publishes only numbered vehicle states. It sends no frames to an OCR provider. Opening video still requires the usual Xiaomi viewing grant.
+
+### Existing advanced profiles
+
+**Advanced setup** keeps the earlier, separate direction-based event workflow. It can use one view or existing paired references. Its seven-character visual templates and approach zones are independent of registered vehicle sensors. Existing advanced monitoring stays configured. Disable it under **Configure → Vehicle arrivals** before editing its calibration. Remove registrations before downgrading to a version without registration controls.
 
 ## Manage versions
 
@@ -150,7 +130,7 @@ Skip this section if your existing integration is already set up.
 
 ## Camera overlay
 
-After installing **0.2.0a8**, restart Core when safe and refresh the browser. In **Settings → Devices & services → ELMA-IoT Xiaomi Camera → gear beside the hub → Camera preferences**, select each camera for the controls you want. Movement, position recall, siren and talk require separate opt-in. Saving camera preferences briefly interrupts streams.
+After installing **0.2.0a9**, restart Core when safe and refresh the browser. In **Settings → Devices & services → ELMA-IoT Xiaomi Camera → gear beside the hub → Camera preferences**, select each camera for the controls you want. Movement, position recall, siren and talk require separate opt-in. Saving camera preferences briefly interrupts streams.
 
 In **Edit dashboard → Add card → Manual**, paste this and replace the entity with the camera on the ELMA device page.
 
@@ -694,7 +674,7 @@ For microphone controls over the video, use the [camera overlay](#camera-overlay
 
 The Mi 360 2K played synthetic test tones. CW700S and C300 speaker output and live microphone speech still need verification. The default MJPEG preview is silent. For camera audio, use compatible HLS playback and enable audio separately. HLS delay can make conversation difficult. If you installed an older standalone microphone card, replace both of its JavaScript files with this release's versions.
 
-1. Enable talk for the selected camera in **Configure → Camera preferences**. Download the [dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-dashboard-0.2.0a8.zip). HACS installs the integration separately.
+1. Enable talk for the selected camera in **Configure → Camera preferences**. Download the [dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a9/elma_xiaomi_camera-dashboard-0.2.0a9.zip). HACS installs the integration separately.
 2. Copy only `elma-push-to-talk.js` and `elma-voice-processor.js` together into `/config/www/elma/`. Register **only** `/local/elma/elma-push-to-talk.js` as a JavaScript module in dashboard resources. Reload the browser.
 3. Open Home Assistant over **HTTPS** as an administrator. Wait for the selected camera to stream. Hold the button, grant microphone access if prompted, and wait for **Microphone live**. Release to mute. A press ends after 12 seconds at most.
 
@@ -734,3 +714,5 @@ To uninstall, remove the integration entry in Home Assistant, then remove the do
 ## Acknowledgements
 
 The integration uses Home Assistant's native camera and streaming interfaces. Xiaomi's [MIoT specifications](https://miot-spec.org/) and the [go2rtc Xiaomi protocol notes and model reports](https://github.com/AlexxIT/go2rtc/tree/master/pkg/xiaomi) informed interoperability testing. The implementation is Python and does not bundle or run go2rtc. Product names belong to their respective owners.
+
+The [TensorFlow MobileNet v1 0.50 160 checkpoint](https://github.com/tensorflow/models/blob/master/research/slim/nets/mobilenet_v1.md) was converted to mixed-precision weights. The [model module](custom_components/elma_xiaomi_camera/vehicle_weights.py) includes attribution, source digest and the Apache 2.0 license. The character model was trained on synthetic text.
