@@ -36,9 +36,6 @@ def _paint(rgb, box):
 
 def _evidence(image, gray, reading):
     box, _, (shapes, _), widths, shade = reading
-    # A separate contour descriptor explicitly masks the plate and its frame.
-    body = vision._vehicle(gray, box, shade=shade)
-    glyphs = vision._encode(shapes - 0.5, vision._GLYPH_DIM)
     a, b, c, d = box
     w = c - a
     x, y = (a + c) / 2, (b + d) / 2
@@ -64,6 +61,10 @@ def _evidence(image, gray, reading):
             np.median(level) < 40 and np.percentile(np.ptp(paint, axis=1), 75) < 5
         ):
             raise EnrollmentIssue("color")
+        # Keep every independent vehicle check. Report lost paint information
+        # first when night mode has also obscured the bumper contours.
+        body = vision._vehicle(gray, box, shade=shade)
+        glyphs = vision._encode(shapes - 0.5, vision._GLYPH_DIM)
         pooled = vehicle_model.features(crop)
     return {
         "version": 1,
@@ -76,7 +77,8 @@ def _evidence(image, gray, reading):
 def _unpack(reference):
     if (
         type(reference) is not dict
-        or set(reference) != {"version", "shape", "appearance", "paint"}
+        or set(reference) - {"spotlight"} != {"version", "shape", "appearance", "paint"}
+        or ("spotlight" in reference and reference["spotlight"] is not True)
         or type(reference["version"]) is not int
         or reference["version"] != 1
     ):
@@ -145,8 +147,10 @@ def enroll(image, region, plate):
         read, reading = vision.read_candidate(gray, region)
     except ValueError:
         raise EnrollmentIssue("plate") from None
-    if not read or read != plate:
+    if not read:
         raise EnrollmentIssue("plate")
+    if read != plate:
+        raise EnrollmentIssue("mismatch")
     try:
         return _evidence(image, gray, reading)
     except EnrollmentIssue:

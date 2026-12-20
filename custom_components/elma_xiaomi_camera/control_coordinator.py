@@ -49,21 +49,34 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
         )
         self.identity = cam.identity
         self._cam = cam
+        self.next_vehicle_light = 0.0
         self._entry = entry
         self.pending_view_changes = 0
         self.preparing_view = False
         self.next_view_refresh = 0.0
+        # Keep a temporary exposure exclusive across preflight, capture and
+        # restoration. CameraControls serializes only individual requests.
+        self.settings_lock = asyncio.Lock()
+        self.light_owner = None
+        self.light_uncertain = False
+        self.light_shutdown = False
+        self.light_idle = asyncio.Event()
+        self.light_idle.set()
         self.device = camera_device(cam)
 
     async def _async_update_data(self) -> dict[str, Value]:
         try:
-            async with asyncio.timeout(35):
+            async with self.settings_lock, asyncio.timeout(35):
                 return await self.client.refresh()
         except _ERRORS:
             raise UpdateFailed("Camera property read failed") from None
 
     async def async_set(self, prop: Property, value: Value) -> None:
         """Verify every write by reading the camera setting back."""
+        if self.light_owner is not None:
+            raise HomeAssistantError(
+                "Wait for vehicle lighting verification to finish."
+            )
         monitored = self._entry.options.get("plate_monitoring", {})
         registry = getattr(getattr(self, "_cam", None), "plates", None)
         if (
@@ -91,7 +104,7 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
             self.pending_view_changes += 1
             self.async_update_listeners()
         try:
-            async with asyncio.timeout(28):
+            async with asyncio.timeout(28), self.settings_lock:
                 verified = await self.client.set_property(prop.name, value)
         except (*_ERRORS, asyncio.CancelledError) as exc:
             # A timeout might have occurred after delivery. Never repeat a write.
@@ -110,7 +123,8 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
     async def async_prepare_fixed_view(self, authorize) -> bool:
         """One confirmed preparation. Do not switch on a camera or restore movement."""
         if (
-            self.preparing_view
+            self.light_owner is not None
+            or self.preparing_view
             or self.pending_view_changes
             or not self.last_update_success
             or not self.data_or_none
@@ -121,7 +135,7 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
         verified = None
         self.async_update_listeners()
         try:
-            async with asyncio.timeout(35):
+            async with asyncio.timeout(35), self.settings_lock:
                 verified = await self.client.prepare_fixed_view(authorize)
         except (*_ERRORS, asyncio.CancelledError) as exc:
             # A write may have landed before a timeout. Discard old movement

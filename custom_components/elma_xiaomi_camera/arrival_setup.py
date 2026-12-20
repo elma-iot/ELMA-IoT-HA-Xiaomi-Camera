@@ -145,6 +145,10 @@ def _validate(data):
     )
     if action == "status" and data.get("refresh") is True:
         keys.add("refresh")
+    if action == "register" and "spotlight" in data:
+        if type(data["spotlight"]) is not bool:
+            raise SetupError("Choose whether to allow spotlight assistance.")
+        keys.add("spotlight")
     if action == "prepare" and data.get("confirm") is not True:
         raise SetupError("Confirm fixed view setup first.")
     if set(data) != keys | _ACTIONS[action]:
@@ -446,6 +450,7 @@ class ArrivalView(HomeAssistantView):
                     data["box"],
                     authorize,
                     preview=d.live,
+                    spotlight=data.get("spotlight", False),
                 )
             elif action == "unregister":
                 await plate_registry.async_unregister(d.cam, data["vehicle"], authorize)

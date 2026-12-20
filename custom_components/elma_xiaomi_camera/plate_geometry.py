@@ -147,7 +147,30 @@ def rectify(gray, q, w, h):
     )
 
 
-def quadrilaterals(gray, area, minimum, maximum, min_height):
+def refit(gray, quad, threshold, minimum, maximum, min_height):
+    """Refine the same candidate locally. Never expand the search to another plate."""
+    q = _edge_fit(gray, quad, threshold)
+    if q is None or np.max(np.abs(q - quad)) > 3:
+        return None
+    edges = np.roll(q, -1, 0) - q
+    lengths = np.linalg.norm(edges, axis=1).reshape(2, 2)
+    width, height = map(round, lengths.mean(axis=0))
+    if (
+        not minimum <= width <= maximum
+        or height < min_height
+        or not 3.5 * height <= width <= 6.2 * height
+        or np.any(lengths.min(0) < 0.70 * lengths.max(0))
+        or np.any(abs(edges[::2, 1]) > 0.55 * width)
+        or np.any(abs(edges[1::2, 0]) > 0.65 * height)
+    ):
+        return None
+    try:
+        return q, rectify(gray, q, width, height)
+    except np.linalg.LinAlgError:
+        return None
+
+
+def quadrilaterals(gray, area, minimum, maximum, min_height, *, low_light=False):
     """Return source corners TL, TR, BR, BL and a level plate at native scale."""
     left, top, right, bottom = area
     roi = gray[top:bottom, left:right]
@@ -155,7 +178,8 @@ def quadrilaterals(gray, area, minimum, maximum, min_height):
     seen = []
     # A compressed border can cross several gray levels. Only the geometry
     # search uses these thresholds. The full-resolution ink test is separate.
-    for threshold in (90, 120, 168, 64):
+    levels = (90, 120, 168, 64, 52) if low_light else (90, 120, 168, 64)
+    for threshold in levels:
         for rough, sizes in _components(roi, threshold):
             w, h = sizes.reshape(2, 2).mean(axis=0)
             if (

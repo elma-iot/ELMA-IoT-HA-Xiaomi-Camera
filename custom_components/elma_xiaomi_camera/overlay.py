@@ -15,7 +15,7 @@ from .models import MODEL_700SA
 
 _LOGGER = logging.getLogger(__name__)
 _PATH = Path(__file__).parent / "frontend"
-_VERSION = "0.2.0a9"
+_VERSION = "0.2.0a10"
 _FILES = ("camera", "style", "gestures", "mic", "voice-processor", "arrivals")
 _PANEL = "elma-vehicle-arrivals"
 _BASE = f"/{DOMAIN}/{_VERSION}/"

@@ -11,9 +11,14 @@ class EnrollmentIssue(ValueError):
     """Pass only fixed, camera-independent hints back to the administrator."""
 
     _hints: ClassVar = {
-        "plate": "No single clear plate matched the entry. Check the live reading and select one vehicle.",
+        "plate": "No clear plate reading yet. Draw one box around a single vehicle or try a sharper view.",
+        "mismatch": "The live reading differs from the entry. Compare the letters and digits. Spaces and hyphens are ignored.",
         "color": "The plate matched, but the paint color was unclear. Try daylight or a well-lit color view.",
         "car": "The plate matched, but the car was unclear. Show the whole vehicle and its bumper in the live view.",
+        "movement": "The views could not be linked. Keep the car still until the spotlight is off and the plate is readable again.",
+        "lighting": "Spotlight assist could not complete. Check that the camera is fixed, Night vision and Spotlight are off and brightness is above zero.",
+        "restore": "Spotlight restoration is unconfirmed. Check the light in Xiaomi Home before reloading the integration.",
+        "cooldown": "Spotlight assist is cooling down. Wait at least one minute after the last attempt.",
     }
 
     def __init__(self, reason):
@@ -61,17 +66,32 @@ def _scores(shapes, widths):
     return scores / scores.sum(axis=1, keepdims=True)
 
 
-def classify(shapes, widths, separated=False):
+def non_character(shape, width):
+    """Only strongly rejected marks are eligible for emblem removal."""
+    import numpy as np
+
+    from .plate_weights import LABELS
+
+    return _scores(shape[None, ...], np.array([width]))[0, LABELS.index("?")] >= 0.85
+
+
+def classify(shapes, widths, separated=False, *, minimum=0.60):
     """Abstain on weak or ambiguous characters, including the negative class."""
     from .plate_weights import LABELS
 
     scores = _scores(shapes, widths)
-    if scores.max(axis=1).min() < 0.60:
-        return None
+    confidence = scores.max(axis=1)
     try:
         text = "".join(LABELS[i] for i in scores.argmax(axis=1))
         if separated and re.fullmatch("[0-9IO]{2}[A-Z]{2}[0-9]{3}", text):
+            # Count confidence in visually indistinguishable zero/O together
+            # only where two printed separators already establish this layout.
+            for i in (0, 1):
+                if text[i] in "0O":
+                    confidence[i] = scores[i, 0] + scores[i, LABELS.index("O")]
             text = text[:2].replace("I", "1").replace("O", "0") + text[2:]
+        if confidence.min() < minimum:
+            return None
         return normalize(text)
     except ValueError:
         return None

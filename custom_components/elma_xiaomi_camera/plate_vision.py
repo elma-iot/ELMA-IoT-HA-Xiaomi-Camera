@@ -14,7 +14,7 @@ from math import ceil, floor, isfinite
 
 import numpy as np
 
-from .plate_geometry import quadrilaterals, rectify
+from .plate_geometry import quadrilaterals, rectify, refit
 
 _MIN_WIDTH = 96
 _MAX_WIDTH = 768
@@ -23,6 +23,10 @@ _COMPACT_HEIGHT = 12
 _MIN_BRIGHT = 144
 _SHADE_FLOOR = 96
 _MIN_CONTRAST = 78
+# Only the character reader can use this range. It requires fitted borders
+# and independently measures contrast inside the plate before resampling.
+_READ_FLOOR = 76
+_READ_CONTRAST = 42
 _GLYPH_DIM = 80
 _BODY_DIM = 192
 _VERSION = 1
@@ -281,9 +285,11 @@ def _glyphs(plate, *, compact=False, source=None, shade=None, preview=False):
     if not compact and (w < _MIN_WIDTH or h < 20):
         raise ReferenceIssue("interior", (w, h))
     dark, bright = np.percentile(plate, (4, 85))
-    if bright < (_MIN_BRIGHT if shade is None else _SHADE_FLOOR):
+    dim_read = preview and compact and shade is not None and source is not None
+    floor = _READ_FLOOR if dim_read else _SHADE_FLOOR
+    if bright < (_MIN_BRIGHT if shade is None else floor):
         raise ReferenceIssue("dark")
-    if bright - dark < _MIN_CONTRAST:
+    if bright - dark < (_READ_CONTRAST if dim_read else _MIN_CONTRAST):
         raise ReferenceIssue("contrast")
     fine_grid = source is not None and compact and native_w < 144
     if fine_grid:
@@ -330,12 +336,38 @@ def _glyphs(plate, *, compact=False, source=None, shade=None, preview=False):
         if a < 0.08 * w and (last - first > 0.92 * h or b - a > 0.68 * h):
             continue
         letters.append((a, b, first, last))
-    if (
-        len(letters) == 8
-        and letters[0][1] < 0.15 * w
-        and (not preview or letters[1][0] - letters[0][1] > 0.06 * w)
-    ):
-        letters.pop(0)
+
+    def dash(index):
+        start, end = letters[index][1], letters[index + 1][0]
+        ys, xs = np.where(mask[:, start:end])
+        return (
+            len(xs) >= 2
+            and np.ptp(xs) >= 1
+            and np.ptp(ys) <= 0.27 * h
+            and 0.26 * h < ys.mean() < 0.72 * h
+        )
+
+    if len(letters) == 8 and letters[0][1] < 0.15 * w:
+        if not preview:
+            letters.pop(0)
+        else:
+            # An emblem can look like a full character at low resolution.
+            # Require independent negative-class evidence before dropping it.
+            # Never strip an actual leading character to fit an entered number.
+            from .plate_text import non_character
+
+            a, b, first, last = letters[0]
+            gap = letters[1][0] - b
+            if (
+                a < 0.055 * w
+                and gap >= 0.035 * w
+                and (gap > 0.06 * w or (dash(2) and dash(4)))
+                and non_character(
+                    _sample_glyph(ink[first:last, a:b]),
+                    round(100 * (b - a) / (last - first)),
+                )
+            ):
+                letters.pop(0)
     if not (5 <= len(letters) <= 8) or (not preview and len(letters) != 7):
         raise ValueError(_ENROLL)
     widths, heights, samples = [], [], []
@@ -352,16 +384,6 @@ def _glyphs(plate, *, compact=False, source=None, shade=None, preview=False):
     if preview:
         # Two visible separators give layout evidence independent of any
         # registered number. Other arrangements use unconstrained labels.
-        def dash(index):
-            start, end = letters[index][1], letters[index + 1][0]
-            ys, xs = np.where(mask[:, start:end])
-            return (
-                len(xs) >= 2
-                and np.ptp(xs) >= 1
-                and np.ptp(ys) <= 0.27 * h
-                and 0.26 * h < ys.mean() < 0.72 * h
-            )
-
         return (shapes, bool(len(letters) == 7 and dash(1) and dash(3))), np.array(
             widths, dtype=np.int16
         )
@@ -501,10 +523,10 @@ def enroll(gray, box):
     raise ReferenceIssue(*failure)
 
 
-def _automatic_candidates(gray, area):
+def _automatic_candidates(gray, area, *, preview=False):
     """Use projective corners, retaining the previous shear for existing profiles."""
     for quad, crop in quadrilaterals(
-        gray, area, _COMPACT_WIDTH, _MAX_WIDTH, _COMPACT_HEIGHT
+        gray, area, _COMPACT_WIDTH, _MAX_WIDTH, _COMPACT_HEIGHT, low_light=preview
     ):
         box = tuple(map(round, (*quad.min(axis=0), *quad.max(axis=0))))
         yield box, quad, crop, True
@@ -518,19 +540,23 @@ def _readings(gray, area, *, preview=False):
     if right - left < _COMPACT_WIDTH or bottom - top < _COMPACT_HEIGHT:
         raise ReferenceIssue("compact", (right - left, bottom - top))
     marked = gray[top:bottom, left:right]
-    if marked.max() < _SHADE_FLOOR:
+    floor = _READ_FLOOR if preview else _SHADE_FLOOR
+    contrast = _READ_CONTRAST if preview else _MIN_CONTRAST
+    if marked.max() < floor:
         raise ReferenceIssue("dark")
-    if np.ptp(marked) < _MIN_CONTRAST:
+    if np.ptp(marked) < contrast:
         raise ReferenceIssue("contrast")
     found = []
     failures = set()
-    for box, quad, crop, rectified in _automatic_candidates(gray, area):
+    for box, quad, crop, rectified in _automatic_candidates(
+        gray, area, preview=preview
+    ):
         # Only a fitted quadrilateral can use the low-light path. Verify
         # unmodified local contrast before adjusting the rim or body tests.
         shade = None
         if rectified:
             low, high = np.percentile(crop, (4, 85))
-            if _SHADE_FLOOR <= high < _MIN_BRIGHT and high - low >= _MIN_CONTRAST:
+            if floor <= high < _MIN_BRIGHT and high - low >= contrast:
                 shade = (low, high)
         try:
             glyphs, widths = _glyphs(
@@ -568,6 +594,56 @@ def _readings(gray, area, *, preview=False):
     return [row for row in found if row[0][2] - row[0][0] >= 0.95 * longest]
 
 
+def _shade_vote(gray, reading):
+    """Recheck compact dim plates at several local edge levels, independent of slots."""
+    from .plate_text import classify
+
+    _, q, _, _, (lo, hi) = reading
+    votes = {}
+    examples = {}
+    for fraction in (0.15, 0.25, 0.32, 0.4, 0.5, 0.6, 0.65):
+        result = refit(
+            gray,
+            q,
+            float(lo + fraction * (hi - lo)),
+            _COMPACT_WIDTH,
+            _MAX_WIDTH,
+            _COMPACT_HEIGHT,
+        )
+        if result is None:
+            continue
+        quad, crop = result
+        shade = tuple(np.percentile(crop, (4, 85)))
+        try:
+            (shapes, separated), widths = _glyphs(
+                crop, compact=True, source=(gray, quad), shade=shade, preview=True
+            )
+        except ValueError:
+            continue
+        text = classify(shapes, widths, separated, minimum=0.90)
+        if text:
+            votes[text] = votes.get(text, 0) + 1
+            box = tuple(map(round, (*quad.min(axis=0), *quad.max(axis=0))))
+            examples.setdefault(text, []).append(
+                (box, quad, (shapes, separated), widths, shade)
+            )
+    if votes:
+        best = max(votes, key=votes.get)
+        if votes[best] >= 2 and votes[best] * 3 >= 2 * sum(votes.values()):
+            # A single threshold near the edge of a reflective plate can
+            # change glyph widths as exposure recovers. Pool only projections
+            # that independently decoded the exact same text. The center fit
+            # keeps a real, measured outline for the later position checks.
+            fits = examples[best]
+            box, quad, (_, separated), _, shade = fits[len(fits) // 2]
+            shapes = np.mean([row[2][0] for row in fits], axis=0)
+            widths = np.rint(np.median([row[3] for row in fits], axis=0)).astype(
+                np.int16
+            )
+            return best, (box, quad, (shapes, separated), widths, shade)
+    return None, reading
+
+
 def read_candidate(gray, box):
     """Return one unambiguous text and its geometry. Never consult a whitelist."""
     from .plate_text import classify
@@ -575,6 +651,15 @@ def read_candidate(gray, box):
     readings = _readings(gray, _rect(gray, box), preview=True)
     choices = {}
     for candidate in readings:
+        if candidate[-1] is not None:
+            # All returned projections refer to the same physical candidate.
+            # Bound processing to one set of local refinements per plate.
+            if candidate is not readings[0]:
+                continue
+            text, verified = _shade_vote(gray, candidate)
+            if text:
+                choices.setdefault(text, verified)
+            continue
         (shapes, separated), widths = candidate[2:4]
         text = classify(shapes, widths, separated)
         if text:

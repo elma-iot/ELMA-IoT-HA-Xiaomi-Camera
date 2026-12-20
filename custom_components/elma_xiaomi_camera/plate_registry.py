@@ -75,6 +75,9 @@ def status(cam):
     available = bool(reg.presence.available and reg.slots)
     return {
         "slots": dict(reg.slots),
+        "spotlight": [
+            key for key in SLOTS if reg.references.get(key, {}).get("spotlight") is True
+        ],
         "detected": [
             key for key in SLOTS if key in reg.slots and key in reg.presence.detected
         ]
@@ -226,8 +229,30 @@ async def _edit(cam, slot, authorize):
         ) from None
 
 
-async def async_register(cam, vehicle, plate, box, authorize, *, preview):
+def _check_light_settings(cam):
+    """Light assistance requires an already fixed view and verified light settings."""
+    controls = getattr(cam, "controls", None)
+    if getattr(controls, "light_uncertain", False):
+        raise EnrollmentIssue("restore")
+    if (
+        not plate_profiles.fixed_view(cam)
+        or getattr(controls, "light_shutdown", False)
+        or getattr(controls, "identity", None) != cam.identity
+        or controls.data.get("fill_light_enabled") is not False
+        or type(controls.data.get("night_mode")) is not int
+        or controls.data["night_mode"] != 0
+        or type(controls.data.get("fill_light_brightness")) is not int
+        or not 0 < controls.data["fill_light_brightness"] <= 100
+    ):
+        raise EnrollmentIssue("lighting")
+
+
+async def async_register(
+    cam, vehicle, plate, box, authorize, *, preview, spotlight=False
+):
     """Enroll a matching vehicle before any fixed-view settings are changed."""
+    if type(spotlight) is not bool:
+        raise RegistryError("Choose whether to allow spotlight assistance.")
     try:
         text = normalize(plate)
     except (TypeError, ValueError):
@@ -241,8 +266,22 @@ async def async_register(cam, vehicle, plate, box, authorize, *, preview):
             raise RegistryError("This plate is already registered in another slot.")
         if preview is None or preview.closed:
             raise RegistryError(_LIVE)
+        last = None
         try:
-            reference = await preview.async_reference(region, text)
+            if spotlight:
+                from .plate_dual import async_enroll
+
+                _check_light_settings(cam)
+                reference, last = await async_enroll(
+                    cam, preview, region, text, authorized, alias=vehicle
+                )
+            else:
+                reference = await preview.async_reference(region, text)
+            if (
+                not isinstance(reference, dict)
+                or reference.get("spotlight", False) is not spotlight
+            ):
+                raise ValueError
             record = await reg.hass.async_add_executor_job(
                 _validated,
                 {
@@ -253,6 +292,8 @@ async def async_register(cam, vehicle, plate, box, authorize, *, preview):
                 },
                 reg.identity,
             )
+            if spotlight:
+                _check_light_settings(cam)
         except EnrollmentIssue as exc:
             raise RegistryError(str(exc)) from None
         except ValueError:
@@ -261,8 +302,8 @@ async def async_register(cam, vehicle, plate, box, authorize, *, preview):
             ) from None
         if not authorized():
             raise RegistryError(_CHANGED)
-        if not await plate_profiles.async_prepare(
-            cam, authorized
+        if (
+            not spotlight and not await plate_profiles.async_prepare(cam, authorized)
         ) or not plate_profiles.fixed_view(cam):
             raise RegistryError(
                 "Fixed view was not confirmed. Check camera tracking and try again."
@@ -270,6 +311,8 @@ async def async_register(cam, vehicle, plate, box, authorize, *, preview):
         if not authorized():
             raise RegistryError(_CHANGED)
         await _save(reg, store, record)
+        if spotlight and last is not None and reg.active:
+            reg.presence.inhibit_light(vehicle, last)
 
 
 async def async_unregister(cam, vehicle, authorize):

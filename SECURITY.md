@@ -5,17 +5,23 @@ Use this integration only for cameras you own and networks you are authorized to
 ## Data flow
 
 - The Xiaomi Account sign-in page, service handoff and regional Xiaomi Home APIs use HTTPS. Check that the QR sign-in opens the expected Xiaomi account site (`account.xiaomi.com` or `sgp.account.xiaomi.com`). Never share sign-in codes, QR images or account identifiers.
-- Xiaomi authorization can cover more than the selected cameras. Inventory and ownership are checked at setup and during opted-in discovery. Each new viewing session, reconnection and renewal needs a grant. Settings are read at initial setup and normally every five minutes. Camera setting changes are sent through the regional Xiaomi service when requested by a user.
+- Xiaomi authorization can cover more than the selected cameras. Inventory and ownership are checked at setup and during opted-in discovery. Each new viewing session, reconnection and renewal needs a grant. Settings are read at initial setup and normally every five minutes. Camera setting changes use the regional Xiaomi service. This includes automatic spotlight commands for vehicles whose administrator enabled that option.
 - Discovery uses a directed local identity probe on UDP 54321. Media negotiation uses UDP 32108 and a negotiated TCP or UDP connection to the same device address. Encrypted media travels to Home Assistant over the LAN. Keep this network trusted. The camera protocol does not authenticate each individual encrypted media payload.
 - Home Assistant delivers video to permitted viewers. Its existing access policy, remote access and authorized camera links apply. Treat temporary viewing URLs as credentials. The integration does not start a public media server, save footage or include developer telemetry. Camera firmware and any other apps or automations you use have their own behavior.
 - The Xiaomi session is encrypted in Home Assistant storage. The key is stored separately on the same host. An administrator with access to the entire configuration or a complete backup may recover both. Restrict access and encrypt backups. Removing the integration entry removes the local session files. Review any remaining sessions in the Xiaomi account separately.
 
-## Registered vehicles in Alpha 9
+## Registered vehicles
 
 - The administrator preview requests a silent LAN stream for the selected camera. Recognized text and frames stay in memory and are sent to the authorized setup browser through Home Assistant. Use HTTPS and avoid capturing API bodies in proxies, developer tools and issue reports.
 - Confirming a registration saves the normalized plate in plain text, the shared search area and derived vehicle, plate and color features in an identity-bound, private Home Assistant store. These data identify vehicles. Restrict filesystem access and encrypt backups. The integration does not put plate text into sensor names, state attributes, events or diagnostics. Recorder history may reveal when a numbered vehicle was present.
 - Registered slots start local background monitoring and require a verified fixed view. Removal deletes the slot and its sensor. Backups or recorder history can outlive removal. Remove registrations before excluding a device or rolling back. The integration clears current cameras' registrations when the entry is removed.
 - The bundled classifier, paint comparison and bodywork checks reduce text-only matches. A photo, replay or visually similar vehicle can still match. Color loss, angle changes, compression and glare can suppress a detection. Parked vehicles can trigger. Never authorize a gate, door or lock from visual recognition alone.
+
+### Optional spotlight use
+
+- Per-vehicle permission defaults to off. Confirmation can allow visible illumination during registration and background checks, even when the panel is closed. This can reveal activity. The commands go through Xiaomi's settings service. The recognition code keeps frames, plate readings and color comparisons local to Home Assistant and the authorized panel.
+- Assisted checks require a fixed view, Night vision off, Spotlight off and positive brightness. The integration changes only the spotlight switch for the check. It requests restoration even if the check is cancelled. A device, network or power failure can leave the light on. If restoration cannot be verified, automatic lighting stops on that camera. Verify the light in Xiaomi Home before reloading the integration.
+- Clear **Use spotlight for color** and successfully update the registration in adequate light, or remove the registration to revoke permission. Remove assisted registrations before rolling back to Alpha 9.
 
 ## Advanced arrival profile privacy
 

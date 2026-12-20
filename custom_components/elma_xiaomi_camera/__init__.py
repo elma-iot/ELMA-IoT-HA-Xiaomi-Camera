@@ -17,6 +17,7 @@ from . import (
     auto_update,
     control_coordinator,
     enrollment,
+    plate_light,
     plate_registry,
     plate_store,
 )
@@ -78,6 +79,7 @@ class AccountData:
                 readers.append(registry.presence.async_close())
         await asyncio.gather(
             *readers,
+            *(plate_light.async_shutdown(cam) for cam in self.cameras),
             *(
                 cam.siren.async_shutdown()
                 for cam in self.cameras

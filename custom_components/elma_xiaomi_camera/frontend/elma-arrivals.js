@@ -100,7 +100,7 @@ const template = `
   .step{display:inline-grid;place-items:center;min-width:26px;height:26px;border-radius:50%;
     background:var(--tint);color:var(--action);font-size:14px;font-weight:650}
   #plates label{font-weight:600}
-  #plates input{min-width:0;width:100%;border:1px solid var(--line);background:var(--paper);
+  #registration{min-width:0;width:100%;border:1px solid var(--line);background:var(--paper);
     border-radius:10px;color:var(--ink);font:600 18px ui-monospace,monospace;letter-spacing:1px;
     text-transform:uppercase;padding:12px}
   #plates input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -108,6 +108,11 @@ const template = `
   #plateState{display:flex;align-items:center;gap:9px;font-weight:600;color:var(--sub)}
   #plateState:before{content:"";width:10px;height:10px;border-radius:50%;background:currentColor}
   #plateState[data-detected=true]{color:var(--ok)}
+  #plateFeedback{color:var(--error-color,#bf4747)}
+  #spotlightLabel{display:flex;align-items:center;gap:9px;cursor:pointer;min-height:40px}
+  #spotlight{width:20px;height:20px;margin:0;accent-color:var(--accent);flex-shrink:0}
+  #enrollSpotlight{padding:10px 12px;border-left:3px solid var(--warning-color,#de9c22);color:var(--ink)}
+  #enrollReading{padding:10px 12px;background:var(--tint);border-radius:10px;color:var(--ink)}
   #regionBar{padding:8px 14px}#regionBar small{flex:1 1 225px}
   #focus #regionBar{display:none}
   #preview{grid-area:title;display:flex;align-items:center;gap:12px;min-width:0;
@@ -334,10 +339,16 @@ const template = `
         <select id="slot"></select>
         <label for="registration">Plate number</label>
         <input id="registration" type="text" placeholder="ABC1234" autocomplete="off" spellcheck="false"
-          autocapitalize="characters" maxlength="16" aria-describedby="plateHint">
-        <small id="plateHint">Use 5–8 characters (A–Z or 0–9) with at least one digit. Numbers alone work too. Spaces and hyphens are optional.</small>
+          autocapitalize="characters" maxlength="18" aria-describedby="plateHint plateReason plateFeedback">
+        <small id="plateHint">Use 5–8 characters (A–Z or 0–9) with at least one digit. Spaces and hyphens are ignored when matching.</small>
+        <label id="spotlightLabel" for="spotlight">
+          <input id="spotlight" type="checkbox" autocomplete="off" aria-describedby="spotlightHint" disabled>
+          Use spotlight for color
+        </label>
+        <small id="spotlightHint"></small>
         <span id="plateState" role="status" aria-describedby="plateReason"></span>
         <small id="plateReason"></small>
+        <small id="plateFeedback" role="status" hidden></small>
         <button id="register" class="primary" aria-haspopup="dialog">Register</button>
         <button id="unregister" class="plain danger" hidden>Remove</button>
       </div>
@@ -371,11 +382,18 @@ const template = `
     <a href="${SETTINGS}">Open integration ${icon("arrow-right")}</a>
   </section>
 </main>
-<dialog id="enroll" aria-labelledby="enrollTitle" aria-describedby="enrollInfo">
+<dialog id="enroll" aria-labelledby="enrollTitle" aria-describedby="enrollReading enrollInfo">
   <div class="stack">
     <h2 id="enrollTitle"></h2>
+    <p id="enrollReading" hidden></p>
     <div id="enrollInfo" class="stack">
-      <p>Confirm that the vehicle is parked in view with its plate and body color visible in good light.</p>
+      <p>Confirm that the vehicle is parked in view with its plate and body color visible in good light. Registration checks fresh frames before saving.</p>
+      <p id="enrollSpotlight" hidden>
+        The spotlight can turn on briefly now and during later color checks, even with this panel closed.
+        Keep the vehicle stationary. Switch the spotlight and night mode off first, with spotlight brightness above zero.
+        A cooldown limits repeat checks. Internet delays can slow Xiaomi cloud commands.
+        If the connection fails, check the light and switch it off manually if needed.
+      </p>
       <p>Home Assistant stores the plate in plain text and vehicle features in private storage. Backups may include them.</p>
       <p>Local background monitoring uses the selected area for all vehicles on this camera. Motion tracking, human tracking, pan and tilt cruise and AI frame will stay off. Coverage may change.</p>
       <p>A parked vehicle can still show as detected. Never use detection alone to open a gate or unlock a door.</p>
@@ -466,6 +484,7 @@ class ElmaArrivals extends HTMLElement {
   #mode = "lane";
   #busy = false;
   #capturing = false;
+  #checkingLight = false;
   #dirty = false;
   #active = false;
   #lastCall = Promise.resolve();
@@ -499,19 +518,32 @@ class ElmaArrivals extends HTMLElement {
       this.#loadNumber();
       this.#message("");
     };
-    $("registration").oninput = () => this.#renderRegistration();
-    $("registration").onblur = () => {
-      const value = normalizePlate($("registration").value);
-      if (value) $("registration").value = value;
+    $("registration").oninput = () => {
+      this.#feedback();
+      this.#renderRegistration();
+    };
+    $("spotlight").onchange = () => {
+      this.#feedback();
+      this.#renderRegistration();
     };
     $("registration").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) $("register").click(); };
     $("cancelEnrollment").onclick = () => $("enroll").close();
-    $("enroll").onclose = () => { if (!$("enroll").open) $("enrollTitle").textContent = ""; };
+    $("enroll").onclose = () => {
+      if (!$("enroll").open) {
+        $("enrollTitle").textContent = "";
+        $("enrollSpotlight").hidden = true;
+      }
+    };
     $("confirmEnrollment").onclick = () => {
       if (!$("enroll").open || $("confirmEnrollment").disabled || !this.#canEnroll()) return;
       const plate = normalizePlate($("registration").value);
+      const spotlight = $("spotlight").checked;
+      const disclosed = !$("enrollSpotlight").hidden;
       $("enroll").close();
-      if (plate) this.#request("register",{vehicle:this.#slot,plate,box:this.#searchArea(),confirm:true});
+      if (!plate || spotlight !== disclosed) return;
+      const body = {vehicle:this.#slot,plate,box:this.#searchArea(),confirm:true};
+      if (spotlight) body.spotlight = true;
+      this.#request("register",body);
     };
     $("vehicle").onchange = () => this.#edit("view",$("vehicle").value);
     $("direction").onchange = () => { this.#message(""); this.#paint(); };
@@ -629,7 +661,7 @@ class ElmaArrivals extends HTMLElement {
     const ha = this.#ha, id = this.#draft?.draft;
     if (id) this.#lastCall = this.#lastCall.then(()=>release(ha,id));
     this.#draft = this.#selected = undefined;
-    this.#capturing = this.#dirty = this.#busy = false;
+    this.#checkingLight = this.#capturing = this.#dirty = this.#busy = false;
     this.#mode = "lane";
     this.#legacy = false;
     this.#slot = PLATE_SLOTS[0];
@@ -671,7 +703,7 @@ class ElmaArrivals extends HTMLElement {
   }
   #discard() {
     return !(this.#dirty || this.#boxes.length || this.#candidate || (this.#shot && !this.#liveShot) ||
-        (!this.#legacy && this.#registrations && (this.#whole || this.#numberEdited()))) ||
+        (!this.#legacy && this.#registrations && (this.#whole || this.#numberEdited() || this.#spotlightEdited()))) ||
       confirm("Discard unsaved work for this camera?");
   }
   #select(value) {
@@ -712,13 +744,21 @@ class ElmaArrivals extends HTMLElement {
   }
   #forgetNumbers() {
     this.#registrations = this.#occupancy = undefined;
+    this.#feedback();
     this.#$("registration").value = "";
+    this.#$("spotlight").checked = false;
+    this.#$("enrollSpotlight").hidden = true;
     this.#$("slot").replaceChildren();
     this.#renderRegistration();
   }
   #loadNumber() {
+    this.#feedback();
     this.#$("registration").value = this.#registrations?.slots[this.#slot] ?? "";
+    this.#$("spotlight").checked = !!this.#registrations?.spotlight.includes(this.#slot);
     this.#renderRegistration();
+  }
+  #spotlightEdited() {
+    return this.#$("spotlight").checked !== !!this.#registrations?.spotlight.includes(this.#slot);
   }
   #canEnroll() {
     return this.#liveShot && this.#stream && !this.#stream.waiting &&
@@ -732,17 +772,39 @@ class ElmaArrivals extends HTMLElement {
     this.#occupancy = result?.available === true && Array.isArray(result.detected) &&
       result.detected.every(alias=>PLATE_SLOTS.includes(alias)) ? result.detected : undefined;
   }
-  #setSlots(result) {
+  #feedback(text="") {
+    const feedback = this.#$("plateFeedback");
+    feedback.textContent = text;
+    feedback.hidden = !text;
+  }
+  #setSlots(result,keepEntry) {
+    const spotlight = result?.spotlight ?? [];
     if (!result?.slots || typeof result.slots !== "object" || Array.isArray(result.slots) ||
         !Object.entries(result.slots).every(([k,v])=>PLATE_SLOTS.includes(k) && validPlate(v)) ||
+        !Array.isArray(spotlight) || !spotlight.every(key=>PLATE_SLOTS.includes(key) && Object.hasOwn(result.slots,key)) ||
         !validArea(result.region)) throw Error();
-    this.#registrations = {slots:result.slots,region:result.region};
+    this.#registrations = {slots:result.slots,region:result.region,spotlight};
     this.#readOccupancy(result);
     const dropdown = this.#$("slot");
     dropdown.replaceChildren(...PLATE_SLOTS.map((key,i)=>
       new Option("Vehicle " + (i+1) + (result.slots[key] ? " · Registered" : ""),key)));
     dropdown.value = this.#slot;
-    this.#loadNumber();
+    // Keep formatting in the current input only. A new slot or camera always
+    // loads its own value from HA, without retaining a second copy of the text.
+    if (!keepEntry || result.slots[this.#slot] !== normalizePlate(this.#$("registration").value)) {
+      this.#loadNumber();
+    } else {
+      this.#$("spotlight").checked = spotlight.includes(this.#slot);
+      this.#renderRegistration();
+    }
+  }
+  #readingHint(plate) {
+    const seen = this.#detection;
+    if (!seen?.confirmed || seen.box !== this.#searchArea() || this.#drag?.box) {
+      return "No stable reading yet. Keep the plate visible in good light and include just one vehicle in the search area.";
+    }
+    return seen.plate === plate ? "The live reading matches your entry. Keep the vehicle still." :
+      "The live reading differs from your entry. Check the characters and the selected area.";
   }
   #renderRegistration() {
     const $ = this.#$, state = $("plateState"), input = $("registration");
@@ -754,12 +816,21 @@ class ElmaArrivals extends HTMLElement {
     const status = !known ? "Unavailable" : detected ? "Detected" : "Clear";
     if (state.textContent !== status) state.textContent = status;
     state.dataset.detected = String(!!detected);
+    const hint = live && plate ? this.#readingHint(plate) : "";
+    if ($("enrollReading").textContent !== hint) $("enrollReading").textContent = hint;
+    $("enrollReading").hidden = !hint;
     const reason = !this.#registrations ? "Waiting for vehicle settings." :
+      this.#checkingLight ? "Checking the vehicle and spotlight. Please wait while Home Assistant verifies the light is off." :
       !live ? "A live camera view is required to register or update." :
-      !saved || edited ? "Park in view with the plate visible. Good lighting is required to capture the vehicle’s color and appearance." :
+      !saved || edited ? (hint || "Park in view with the plate visible. Good lighting is required to capture the vehicle’s color and appearance.") :
       !known ? "Waiting for live monitoring status." : "Based on the saved search area.";
     if ($("plateReason").textContent !== reason) $("plateReason").textContent = reason;
-    $("slot").disabled = input.disabled = disabled;
+    $("slot").disabled = input.disabled = $("spotlight").disabled = disabled;
+    const lightHint = !this.#registrations ? "" :
+      saved && this.#spotlightEdited() ? "Choose Update to apply this change. Until then, the saved setting stays in effect." :
+      $("spotlight").checked ? "Allows brief illumination for this vehicle during registration and later checks, even when this panel is closed." :
+      "ELMA will leave the spotlight unchanged for this vehicle.";
+    if ($("spotlightHint").textContent !== lightHint) $("spotlightHint").textContent = lightHint;
     input.setAttribute("aria-invalid",String(!!input.value.trim() && !plate));
     $("register").disabled = $("confirmEnrollment").disabled = disabled || !plate || !live;
     $("waitingLive").hidden = !!live;
@@ -780,8 +851,10 @@ class ElmaArrivals extends HTMLElement {
     // window.confirm blocks the preview loop and can expire the live reader.
     const $ = this.#$;
     if (!normalizePlate($("registration").value) || !this.#canEnroll()) return;
-    $("confirmEnrollment").textContent = saved ? "Update" : "Register";
-    $("enrollTitle").textContent = $("confirmEnrollment").textContent + " " + label + "?";
+    const action = saved ? "Update" : "Register", spotlight = $("spotlight").checked;
+    $("enrollSpotlight").hidden = !spotlight;
+    $("confirmEnrollment").textContent = spotlight ? action + " with spotlight" : action;
+    $("enrollTitle").textContent = action + " " + label + "?";
     $("enroll").showModal();
   }
   #matchesSelection(found) {
@@ -1030,7 +1103,8 @@ class ElmaArrivals extends HTMLElement {
     const value = reading?.confirmed ? reading.plate : reading?.plate ? "Checking…" :
       reading?.corners ? "Unclear" : reading ? "No plate" : "—";
     if ($("plate").textContent !== value) $("plate").textContent = value;
-    const signal = stream?.stopping ? "Pausing" : stream?.waiting ? (this.#shot ? "Delayed" : "Connecting") :
+    const signal = stream && this.#checkingLight ? "Checking" :
+      stream?.stopping ? "Pausing" : stream?.waiting ? (this.#shot ? "Delayed" : "Connecting") :
       stream ? "Live" : this.#shot ? (this.#liveShot ? "Paused" : "Still") : "Offline";
     if ($("signal").textContent !== signal) $("signal").textContent = signal;
     $("signal").dataset.live = String(signal === "Live");
@@ -1137,6 +1211,7 @@ class ElmaArrivals extends HTMLElement {
     // fetching UI frames while the server uses that reader, without releasing it.
     const enrolling = action === "register";
     if (enrolling && !this.#canEnroll()) return;
+    if (registration) this.#feedback();
     if (enrolling) clearTimeout(this.#stream.next);
     const freeze = !!this.#stream && !enrolling;
     if (registration && freeze && !this.#stream.stopping) this.#resume = true;
@@ -1154,6 +1229,7 @@ class ElmaArrivals extends HTMLElement {
     }
     if (action === "upload") this.#wipe();
     this.#capturing = action === "capture";
+    this.#checkingLight = enrolling && body.spotlight === true;
     this.#busy = true;
     this.#message("");
     this.#render();
@@ -1187,7 +1263,13 @@ class ElmaArrivals extends HTMLElement {
           this.#message("Setup expired. Select a camera again to continue.");
         },900000);
       }
-      if (typeof result?.error === "string") return this.#message(result.error,true,action === "prepare");
+      if (typeof result?.error === "string") {
+        if (enrolling) {
+          if (!document.hidden) this.#feedback(result.error);
+          return;
+        }
+        return this.#message(result.error,true,action === "prepare");
+      }
       if (action === "list") {
         if (!Array.isArray(result?.cameras)) throw Error();
         this.#cameras = result.cameras;
@@ -1196,7 +1278,7 @@ class ElmaArrivals extends HTMLElement {
         if (!this.#cameras.length) this.#message("No eligible CW700S cameras found in this integration.");
       } else if (registration) {
         if (document.hidden) return;
-        this.#setSlots(result);
+        this.#setSlots(result,enrolling);
         if (action === "register") {
           this.#boxes = [];
           this.#whole = false;
@@ -1259,7 +1341,7 @@ class ElmaArrivals extends HTMLElement {
         "Unable to complete that step. Check your connection or refresh the camera list.",true);
     } finally {
       if (current()) {
-        this.#capturing = this.#busy = false;
+        this.#checkingLight = this.#capturing = this.#busy = false;
         this.#render();
         this.#paint();
         if (opening && this.#draft) {

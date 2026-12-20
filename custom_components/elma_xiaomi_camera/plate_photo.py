@@ -88,6 +88,22 @@ class LivePreview:
     def closed(self):
         return self._closed
 
+    def valid_source(self, source):
+        return (
+            not self._closed
+            and self._hub.streaming
+            and self._epoch == self._hub.control_epoch
+            and self._frames is not None
+            and source == (self._hub.generation, self._frames.generation)
+        )
+
+    def idle_after_sample(self):
+        """Re-arm expiry after a multi-frame enrollment on a panel reader."""
+        if not self._closed and not self._timer:
+            self._timer = asyncio.get_running_loop().call_later(
+                _LIVE_IDLE, self.close, context=Context()
+            )
+
     def close(self):
         """Invalidate a pending result immediately, even if it is in the executor."""
         if self._closed:
@@ -177,12 +193,18 @@ class LivePreview:
                 # A miss must not close the live preview or leak detector details.
                 return None
 
+        misses = set()
         for _ in range(3):
             result = (await self.next_sample(box, reference, _LIVE_INTERVAL))[-1]
             if type(result) is not str:
                 break
+            misses.add(result)
         if type(result) is str:
-            raise EnrollmentIssue(result)
+            # Prefer the furthest verified stage over a later transient miss.
+            for reason in ("color", "car", "mismatch", "plate"):
+                if reason in misses:
+                    raise EnrollmentIssue(reason)
+            raise ValueError(_UNAVAILABLE)
         if result is None:
             raise ValueError(_UNAVAILABLE)
         return result
