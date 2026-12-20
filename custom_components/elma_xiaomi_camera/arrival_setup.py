@@ -42,7 +42,10 @@ _ACTIONS = {
     "open": {"camera"},
     "capture": set(),
     "upload": {"image"},
+    "area": {"shot", "box", "direction"},
     "lane": {"shot", "boxes"},
+    "locate": {"shot", "vehicle", "side", "box"},
+    "accept": {"shot", "candidate"},
     "reference": {"shot", "vehicle", "side", "box"},
     "check": {"shot"},
     "remove": {"vehicle"},
@@ -141,7 +144,11 @@ def _validate(data):
         type(data["camera"]) is not str or len(data["camera"]) > 256
     ):
         raise SetupError("Select a camera.")
-    for key in ("draft", "shot"):
+    if action == "area" and data["direction"] not in ("down", "up", "left", "right"):
+        raise SetupError(
+            "Choose the direction the plate travels as the vehicle arrives."
+        )
+    for key in ("draft", "shot", "candidate"):
         if key in data and (
             type(data[key]) is not str or not re.fullmatch("[a-f0-9]{32}", data[key])
         ):
@@ -149,10 +156,48 @@ def _validate(data):
     return action
 
 
+def _with_reference(vehicles, slot, side, descriptor):
+    """Validate the proposed pair and all other complete slots off the HA loop."""
+    from . import plate_vision
+
+    pair = {**vehicles.get(slot, {}), side: descriptor}
+    updated = {**vehicles, slot: pair}
+    if len(pair) == 2:
+        try:
+            plate_vision.validate_references(
+                {k: v for k, v in updated.items() if len(v) == 2}
+            )
+        except plate_vision.ReferenceIssue as exc:
+            raise SetupError(exc.hint) from None
+        except ValueError:
+            raise SetupError(
+                "Check that both views show the same plate, the front and rear look different, and this vehicle is registered only once."
+            ) from None
+    return updated
+
+
 def _analyze(action, body, gray, lane, vehicles):
     """Run the same vision and calibration checks as the background worker."""
     from . import plate_vision
 
+    if action == "area":
+        try:
+            return plate_profiles.auto_lane(gray, body["box"], body["direction"])
+        except plate_profiles.AutoLaneIssue as exc:
+            raise SetupError(exc.hint) from None
+        except (ValueError, TypeError, IndexError):
+            raise SetupError(
+                "Draw one area along the path of the arriving plate."
+            ) from None
+    if action == "locate":
+        try:
+            return plate_vision.locate(gray, body["box"])
+        except plate_vision.ReferenceIssue as exc:
+            raise SetupError(exc.hint) from None
+        except (ValueError, TypeError, IndexError):
+            raise SetupError(
+                "No clear plate in this area. Include one complete plate in a sharper view."
+            ) from None
     if action == "lane":
         boxes = body["boxes"]
         if type(boxes) is not list or len(boxes) != 4:
@@ -176,20 +221,7 @@ def _analyze(action, body, gray, lane, vehicles):
             raise SetupError(
                 "Draw a single box around the full plate inside the photo. Keep the bumper outside the box."
             ) from None
-        pair = {**vehicles.get(slot, {}), body["side"]: descriptor}
-        updated = {**vehicles, slot: pair}
-        if len(pair) == 2:
-            try:
-                plate_vision.validate_references(
-                    {k: v for k, v in updated.items() if len(v) == 2}
-                )
-            except plate_vision.ReferenceIssue as exc:
-                raise SetupError(exc.hint) from None
-            except ValueError:
-                raise SetupError(
-                    "Check that both views show the same plate, the front and rear look different, and this vehicle is registered only once."
-                ) from None
-        return updated
+        return _with_reference(vehicles, slot, body["side"], descriptor)
     if not lane or not vehicles or any(len(v) != 2 for v in vehicles.values()):
         raise SetupError(
             "Mark the lane and complete both views for every vehicle first."
@@ -213,6 +245,7 @@ class Draft:
     vehicles: dict
     key: str = field(default_factory=lambda: secrets.token_hex(16))
     shot: str | None = None
+    candidate: tuple[str, str, str, dict] | None = field(default=None, repr=False)
     gray: object = None
     timer: object = None
     expiry: object = None
@@ -221,6 +254,7 @@ class Draft:
         return {
             "draft": self.key,
             "lane": bool(self.lane),
+            **{key: self.lane[key] for key in _LANE if key in self.lane},
             "saved": self.digest is not None,
             "vehicles": {name: sorted(sides) for name, sides in self.vehicles.items()},
         }
@@ -228,7 +262,7 @@ class Draft:
     def clear_photo(self):
         if self.timer:
             self.timer.cancel()
-        self.gray = self.shot = self.timer = None
+        self.gray = self.shot = self.timer = self.candidate = None
 
     def close(self):
         self.clear_photo()
@@ -356,6 +390,8 @@ class ArrivalView(HomeAssistantView):
         d.expiry = asyncio.get_running_loop().call_later(
             _DRAFT_TTL, self._drop, d, context=Context()
         )
+        if action not in ("accept", "check", "capture"):
+            d.candidate = None
         if action == "prepare":
             return await self._prepare(hass, user, d)
         if action in ("capture", "upload"):
@@ -388,19 +424,37 @@ class ArrivalView(HomeAssistantView):
             )
             h, w = gray.shape
             return {"shot": d.shot, "image": jpeg, "width": w, "height": h}
-        if action in ("lane", "reference", "check"):
+        if action in ("area", "lane", "locate", "accept", "reference", "check"):
             if d.gray is None or d.shot != data["shot"]:
                 raise SetupError("Photo expired. Capture or choose a fresh photo.")
-            result = await hass.async_add_executor_job(
-                _analyze, action, data, d.gray, d.lane, d.vehicles
-            )
+            if action == "accept":
+                pending = d.candidate
+                if pending is None or not secrets.compare_digest(
+                    pending[0], data["candidate"]
+                ):
+                    raise SetupError("Selection changed. Find the plate again.")
+                d.candidate = None
+                result = await hass.async_add_executor_job(
+                    _with_reference, d.vehicles, *pending[1:]
+                )
+            else:
+                result = await hass.async_add_executor_job(
+                    _analyze, action, data, d.gray, d.lane, d.vehicles
+                )
             self._current(hass, user, d)
             if d.shot != data["shot"]:
                 raise SetupError("Photo expired. Capture or choose a fresh photo.")
-            if action == "lane":
+            if action in ("lane", "area"):
                 d.lane = result
-            elif action == "reference":
+            elif action == "locate":
+                descriptor, corners = result
+                key = secrets.token_hex(16)
+                d.candidate = (key, data["vehicle"], data["side"], descriptor)
+                return {"candidate": key, "corners": corners}
+            elif action in ("reference", "accept"):
                 d.vehicles = result
+                if action == "accept":
+                    d.clear_photo()
             else:
                 return {"message": result}
         elif action == "remove":

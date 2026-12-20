@@ -4,9 +4,9 @@
 
 View supported Xiaomi Home cameras in Home Assistant using a directly authorized owner account. Each camera has a native camera entity, connection status, response time and a reconnect button. Available settings depend on the camera model.
 
-**Alpha · 0.2.0a7** · [Download the installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a7/elma_xiaomi_camera-0.2.0a7.zip) · [Release notes](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/tag/v0.2.0a7) · [Privacy and security](SECURITY.md)
+**Alpha · 0.2.0a8** · [Download the installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-0.2.0a8.zip) · [Release notes](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/tag/v0.2.0a8) · [Privacy and security](SECURITY.md)
 
-[Upgrade](#upgrade-to-alpha-7) · [Check, automate or roll back updates](#manage-versions) · [Vehicle arrivals](#vehicle-arrivals) · [Camera overlay and YAML](#camera-overlay) · [Standalone controls](#experimental-controls) · [Dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a7/elma_xiaomi_camera-dashboard-0.2.0a7.zip)
+[Upgrade](#upgrade-to-alpha-8) · [Check, automate or roll back updates](#manage-versions) · [Vehicle arrivals](#vehicle-arrivals) · [Camera overlay and YAML](#camera-overlay) · [Standalone controls](#experimental-controls) · [Dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-dashboard-0.2.0a8.zip)
 
 Streaming requires a Xiaomi cloud grant. Home Assistant receives encrypted video directly from the camera over your LAN. No separate streaming service, developer account or vendor application binary is required. This is an independent community integration. Xiaomi can change or withdraw access to the consumer service.
 
@@ -26,12 +26,14 @@ Use the Xiaomi account that **owns** the cameras. Shared devices are excluded. C
 
 1. In HACS, open the menu in the upper right and select **Custom repositories**.
 2. Paste `https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera` and select **Integration** as the type. Choose **Add**.
-3. Find **ELMA-IoT Xiaomi Camera** in HACS and select **Download**. Choose `v0.2.0a7` for the experimental controls. If HACS hides prereleases, see the update instructions below.
+3. Find **ELMA-IoT Xiaomi Camera** in HACS and select **Download**. Choose `v0.2.0a8` for the experimental controls. If HACS hides prereleases, see the update instructions below.
 4. Restart Home Assistant Core when it is safe to interrupt your automations. Refresh the browser.
 
 This is a [HACS custom repository](https://www.hacs.xyz/docs/faq/custom_repositories/). Adding it to HACS does not sign you in to Xiaomi.
 
-### Upgrade to Alpha 7
+### Upgrade to Alpha 8
+
+Alpha 8 simplifies [Vehicle arrivals](#vehicle-arrivals). Draw one broad arrival area and point the arrow along the car's path. ELMA places the zones and selects a visual landmark. **Find plate** detects the corners of an angled plate in a reference photo. Check the highlighted outline and confirm the vehicle and side. Existing saved calibrations still work with the original four-box layout.
 
 Alpha 7 gives [Vehicle arrivals](#vehicle-arrivals) a full-width editor with **Expand** for precision drawing. You can adjust the last box by its corners, check the source pixel dimensions and get specific guidance if a reference fails. **Capture still** retries temporary frame errors on the same video reader. This update includes automatic fixed-view setup from Alpha 6.
 
@@ -41,10 +43,10 @@ Since Alpha 4, push-to-talk sends microphone audio over Home Assistant's existin
 
 **Upgrading from Alpha 2 or earlier?** Check any automations using the left and right buttons. Alpha 3 swaps the original horizontal directions. Cameras already using the older swap keep their direction. The new default zoom can affect all viewers of a PTZ-enabled CW700S. Use `zoom: digital` to limit changes to the browser.
 
-On Alpha 2 through 6, enable the [HACS prerelease switch](https://www.hacs.xyz/docs/use/entities/switch/) for this repository and refresh its information. Back up Home Assistant. Open the gear beside the ELMA hub and select **Check for updates**. Review **v0.2.0a7** and confirm. Automatic updates skip alpha releases. For a direct HACS upgrade, follow these steps.
+On Alpha 2 through 7, enable the [HACS prerelease switch](https://www.hacs.xyz/docs/use/entities/switch/) for this repository and refresh its information. Back up Home Assistant. Open the gear beside the ELMA hub and select **Check for updates**. Review **v0.2.0a8** and confirm. Automatic updates skip alpha releases. For a direct HACS upgrade, follow these steps.
 
 1. Back up Home Assistant. Keep the existing integration entry and camera entities.
-2. In HACS, open **ELMA-IoT Xiaomi Camera → ⋮ → Update information**. Select **Redownload → Need a different version?** and choose **v0.2.0a7**. If this is your first HACS download, select **Download**. If the tag is hidden, use the versioned manual ZIP below.
+2. In HACS, open **ELMA-IoT Xiaomi Camera → ⋮ → Update information**. Select **Redownload → Need a different version?** and choose **v0.2.0a8**. If this is your first HACS download, select **Download**. If the tag is hidden, use the versioned manual ZIP below.
 3. Restart Core when it is safe to interrupt automations and refresh the browser. Check an existing live view before enabling new controls.
 4. Open **Settings → Devices & services → ELMA-IoT Xiaomi Camera → Configure → Camera preferences**. Select specific cameras for each feature. New controls start disabled, including on cameras added later. Saving the options reloads the integration and interrupts its current streams.
 
@@ -52,7 +54,7 @@ See [HACS version selection](https://www.hacs.xyz/docs/use/repositories/dashboar
 
 ### Manual installation
 
-Back up your Home Assistant configuration first. Extract the [installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a7/elma_xiaomi_camera-0.2.0a7.zip) to a temporary directory. Replace the old component folder with the ZIP's `custom_components/elma_xiaomi_camera` folder in your Home Assistant configuration directory under `custom_components`. Verify that `/config/custom_components/elma_xiaomi_camera/manifest.json` exists. Keep a copy of any older version outside the component directory. Restart Core when safe.
+Back up your Home Assistant configuration first. Extract the [installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-0.2.0a8.zip) to a temporary directory. Replace the old component folder with the ZIP's `custom_components/elma_xiaomi_camera` folder in your Home Assistant configuration directory under `custom_components`. Verify that `/config/custom_components/elma_xiaomi_camera/manifest.json` exists. Keep a copy of any older version outside the component directory. Restart Core when safe.
 
 ## Vehicle arrivals
 
@@ -62,27 +64,25 @@ ELMA compares a bright, single-row, seven-character Azerbaijani plate and nearby
 
 ### Set up one camera
 
-1. Install **v0.2.0a7** in HACS, restart Core when safe and refresh the browser. Keep your existing ELMA entry. Open Home Assistant over HTTPS as an administrator. Select **Vehicle arrivals** in the sidebar. A link also appears under **Settings → Devices & services → ELMA-IoT Xiaomi Camera → Configure → Vehicle arrivals (experimental)**.
+1. Install **v0.2.0a8** in HACS, restart Core when safe and refresh the browser. Keep your existing ELMA entry. Open Home Assistant over HTTPS as an administrator. Select **Vehicle arrivals** in the sidebar. A link also appears under **Settings → Devices & services → ELMA-IoT Xiaomi Camera → Configure → Vehicle arrivals (experimental)**.
 2. Select the CW700S by its ELMA camera number. Check that it is on and aimed at the arrival lane. If the panel lists active movement modes, choose **Set fixed view** and confirm before marking the lane. ELMA turns off only active switches among **Motion tracking**, **Human tracking**, **Pan and tilt cruise** and **AI frame**. This can change coverage. Motion, human and movement detection can stay on. Check the framing again after setup.
 3. Choose **Capture still** for a fresh image at the stream's native resolution or **Choose image** for a local JPEG or PNG. Keep the entire view without browser borders or cropping. Stills expire after three minutes. Inactive drafts expire after 15 minutes.
-4. Select **Expand** to fill the window with the editor. Mark the four rectangles in order, then choose **Use lane**. Drag a corner to refine the last box. Use **Undo** to go back one box, the wheel or pinch to zoom, and the hand tool or two fingers to pan. These gestures only change the displayed image. Choose **Exit focus** or press Escape to return.
-
-| Rectangle | Where to draw |
-| --- | --- |
-| Search area | Cover the approach only. Exclude the garage, parking spaces and unrelated traffic. |
-| Far zone | Mark where the center of the plate enters the lane. Keep the zone inside the search area. |
-| Near zone | Mark the arrival point before the car stops. Leave a gap from the far zone. The order defines the direction. |
-| Fixed landmark | Select textured masonry or another stationary detail outside the search area, at least 48 × 48 source pixels. Avoid timestamps, moving doors and foliage. |
-
-5. Under **Vehicle references**, choose `vehicle_1`. Mark a tight rectangle around the full front plate, then do the same for the rear. Use a fresh still or a separate full image for each side. Both references are needed even for front-only monitoring. Each plate must be at least 96 × 20 source pixels, with enough surrounding vehicle detail in the original image. A larger on-screen zoom cannot add missing detail.
+4. Draw **one broad rectangle** over the path where an arriving plate is visible before parking. Exclude the garage, parked vehicles and unrelated traffic. Use **Expand** for more drawing space. Set **Arrival** to the direction the plate moves across the picture as the car comes in. Check the arrow and select **Use area**. ELMA creates both zones and picks a landmark outside the rectangle.
+5. In **Vehicle references**, choose a slot and **Front** or **Rear**. Load a full photo of that side. Choose **Find plate**. ELMA looks in the arrival area by default. If the car is parked outside it, use **Whole photo** or drag a broad box around the car. Check that all four highlighted corners follow the correct plate and select **Confirm front** or **Confirm rear**. If the outline is wrong, select **Adjust area**. Repeat for the other side. Both views are required even with front-only monitoring.
 6. Repeat for additional vehicles, up to 16 per camera. Assign the same slot to the same vehicle across the account and keep different vehicles in different slots. Use **Test match** with a different image of the same lane. Check the reported slot and side. Also try a different car. A still cannot trigger an arrival. If references fail validation, try a sharper, better-lit view.
 7. Select **Save calibration**, then **Open integration**. Select the gear beside the hub → **Vehicle arrivals (experimental)**. Choose the camera, the arriving side and the slots to monitor. For a car driving nose-first into a garage, select **Front reference view**. Confirm background monitoring and automatic movement shutdown, then submit. Saving options reloads the integration and briefly interrupts its streams. Repeat separately for a second camera.
 8. Look for **Vehicle arrival** on that camera's device page. To edit or delete a saved calibration, choose **Off** in the same options first. Return to the sidebar panel and refresh the camera list. Stopping monitoring preserves the profile. **Delete saved calibration** removes the profile for that camera.
 
+### Review the area
+
+**Review arrival area** shows the planned zones and landmark on a still. The arrow should point from where the approaching plate appears toward its position just before parking. The first and last 40% of the area form the two zones. The middle 20% separates them. Keep both zones large enough to follow the moving plate. Check that the landmark falls on a stationary, textured feature such as brickwork. A single image cannot show which objects move over time.
+
+If the camera cannot see the approach, choose a suitable view before calibrating. A parked car can provide a reference photo even if the parking space is outside the lane. For an unusual path or an unsuitable landmark, choose **Advanced · draw four rectangles** to mark the search area, far zone, near zone and landmark manually.
+
 ### If a capture or selection fails
 
 - **No fresh frame** means the camera did not supply a usable still in time. ELMA tries up to three keyframes within 15 seconds on one silent video reader. It stops on camera movement or loss of access. When capture fails, the previous still and markings remain available until the original expiry. Check the connection and wait for the view to settle before trying again.
-- **A plate selection message** means an image is already available. Adjust the box on that still or try a clearer full image. The dimensions under the image refer to source pixels. The bright plate inside its frame must measure at least 96 × 20 px. Keep the bumper and lights visible outside the box. A larger rectangle or browser zoom cannot make a distant plate sharper.
+- **No clear plate** means the detector could not isolate a single usable plate. Keep the bumper and lights visible in the original photo. Include a single vehicle in the search area. Aim for a plate at least 96 × 20 source pixels, preferably 140 pixels wide or more. Smaller, angled plates can be detected but matching is less reliable, especially as a vehicle changes distance. Browser zoom only changes the display.
 
 ### Check the fixed view
 
@@ -150,7 +150,7 @@ Skip this section if your existing integration is already set up.
 
 ## Camera overlay
 
-After installing **0.2.0a7**, restart Core when safe and refresh the browser. In **Settings → Devices & services → ELMA-IoT Xiaomi Camera → gear beside the hub → Camera preferences**, select each camera for the controls you want. Movement, position recall, siren and talk require separate opt-in. Saving camera preferences briefly interrupts streams.
+After installing **0.2.0a8**, restart Core when safe and refresh the browser. In **Settings → Devices & services → ELMA-IoT Xiaomi Camera → gear beside the hub → Camera preferences**, select each camera for the controls you want. Movement, position recall, siren and talk require separate opt-in. Saving camera preferences briefly interrupts streams.
 
 In **Edit dashboard → Add card → Manual**, paste this and replace the entity with the camera on the ELMA device page.
 
@@ -694,7 +694,7 @@ For microphone controls over the video, use the [camera overlay](#camera-overlay
 
 The Mi 360 2K played synthetic test tones. CW700S and C300 speaker output and live microphone speech still need verification. The default MJPEG preview is silent. For camera audio, use compatible HLS playback and enable audio separately. HLS delay can make conversation difficult. If you installed an older standalone microphone card, replace both of its JavaScript files with this release's versions.
 
-1. Enable talk for the selected camera in **Configure → Camera preferences**. Download the [dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a7/elma_xiaomi_camera-dashboard-0.2.0a7.zip). HACS installs the integration separately.
+1. Enable talk for the selected camera in **Configure → Camera preferences**. Download the [dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a8/elma_xiaomi_camera-dashboard-0.2.0a8.zip). HACS installs the integration separately.
 2. Copy only `elma-push-to-talk.js` and `elma-voice-processor.js` together into `/config/www/elma/`. Register **only** `/local/elma/elma-push-to-talk.js` as a JavaScript module in dashboard resources. Reload the browser.
 3. Open Home Assistant over **HTTPS** as an administrator. Wait for the selected camera to stream. Hold the button, grant microphone access if prompted, and wait for **Microphone live**. Release to mute. A press ends after 12 seconds at most.
 

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+from math import ceil, floor
 from pathlib import Path
 
 from .models import MODEL_700SA
@@ -23,6 +24,23 @@ _LABELS = {
     "ai_frame_enabled": "AI frame",
 }
 _INVALID = "Vehicle calibration unavailable or invalid"
+_LANE_HINTS = {
+    "photo": "Choose a fresh, full camera image before marking the lane.",
+    "direction": "Choose the direction the plate moves in the image as the vehicle arrives.",
+    "box": "Draw one rectangle around the full path of the arriving plate.",
+    "size": "Make the lane wider or longer so the whole plate fits at both ends of its path.",
+    "space": "Leave at least 48 × 48 pixels outside the lane, below the timestamp, for a fixed landmark.",
+    "texture": "Leave a textured stationary surface such as brickwork outside the lane and below the timestamp.",
+}
+
+
+class AutoLaneIssue(ValueError):
+    """Only fixed, panel-safe hints leave automatic lane calibration."""
+
+    def __init__(self, reason):
+        self.reason = reason
+        self.hint = _LANE_HINTS[reason]
+        super().__init__(self.hint)
 
 
 def view_status(cam):
@@ -143,6 +161,105 @@ def scene_matches(gray, profile):
     return sum(a * b for a, b in zip(seen, template, strict=True)) >= 0.85 * sum(
         map(abs, template)
     )
+
+
+def _landmark(gray, region):
+    """Rank two-axis texture outside the lane, never the timestamp strip."""
+    import numpy as np
+
+    h, w = gray.shape
+    left, upper, right, lower = region
+    top = ceil(h * 0.20)
+    strips = (
+        (0, top, floor(w * left), h),
+        (ceil(w * right), top, w, h),
+        (0, top, w, floor(h * upper)),
+        (0, max(top, ceil(h * lower)), w, h),
+    )
+    best = None
+    best_score = 0
+    has_space = False
+    # At most four strips, two scales and a 6-by-5 grid. Align each patch
+    # with the same 12-by-12 cell averages used by scene_signature.
+    for x0, y0, x1, y1 in strips:
+        cells = min(15, max(4, round(h / 72)), (x1 - x0) // 12, (y1 - y0) // 12)
+        if cells < 4:
+            continue
+        has_space = True
+        for cell in dict.fromkeys((cells, max(4, cells // 2))):
+            size = 12 * cell
+            xs = np.unique(np.linspace(x0, x1 - size, 6, dtype=int)).tolist()
+            ys = np.unique(np.linspace(y0, y1 - size, 5, dtype=int)).tolist()
+            for y in ys:
+                for x in xs:
+                    crop = gray[y : y + size, x : x + size]
+                    grid = crop.reshape(12, cell, 12, cell).mean(axis=(1, 3))
+                    edges = np.stack([np.diff(grid, axis=i).ravel() for i in (0, 1)])
+                    strong = np.abs(edges) >= 18
+                    # Reject flat patches, isolated lines and smooth gradients.
+                    if (
+                        strong.sum() < 36
+                        or strong.sum(axis=1).min() < 8
+                        or (edges >= 18).sum(axis=1).min() < 3
+                        or (edges <= -18).sum(axis=1).min() < 3
+                    ):
+                        continue
+                    score = np.minimum(np.abs(edges[strong]), 60).sum()
+                    # Pixel noise loses contrast when pooled. Reject it even
+                    # when many of the smaller cells happen to differ.
+                    if score > best_score and grid.std() >= 0.40 * crop.std():
+                        best_score = score
+                        best = [x / w, y / h, (x + size) / w, (y + size) / h]
+    if best is None:
+        raise AutoLaneIssue("texture" if has_space else "space")
+    return best
+
+
+def auto_lane(gray, box, direction):
+    """Infer two separated zones. A single still cannot establish stationarity."""
+    import numpy as np
+
+    if (
+        not isinstance(gray, np.ndarray)
+        or gray.ndim != 2
+        or gray.dtype != np.uint8
+        or not 1 <= gray.shape[0] <= 2304
+        or not 1 <= gray.shape[1] <= 4096
+    ):
+        raise AutoLaneIssue("photo")
+    if type(direction) is not str or direction not in ("down", "up", "left", "right"):
+        raise AutoLaneIssue("direction")
+    try:
+        region = list(_box(box))
+    except ValueError:
+        raise AutoLaneIssue("box") from None
+    h, w = gray.shape
+    axis = 1 if direction in ("down", "up") else 0
+    span = region[axis + 2] - region[axis]
+    # A whole 96 x 20 plate must fit while its center travels at least the
+    # tracker minimum in each zone and across the lane as a whole.
+    plate = (96 / w, 20 / h)
+    if (
+        any(region[i + 2] - region[i] < plate[i] for i in (0, 1))
+        or span - plate[axis] < 0.06
+        or 0.4 * span - plate[axis] / 2 < 0.012
+    ):
+        raise AutoLaneIssue("size")
+    first, last = region.copy(), region.copy()
+    first[axis + 2] = region[axis] + 0.4 * span
+    last[axis] = region[axis + 2] - 0.4 * span
+    if direction in ("up", "left"):
+        first, last = last, first
+    anchor = _landmark(gray, region)
+    lane = {
+        "region": region,
+        "outside": first,
+        "approach": last,
+        "anchor": anchor,
+        "scene": scene_signature(gray, anchor),
+    }
+    validate_lane(lane)
+    return lane
 
 
 def validate_profile(profile, camera_number):

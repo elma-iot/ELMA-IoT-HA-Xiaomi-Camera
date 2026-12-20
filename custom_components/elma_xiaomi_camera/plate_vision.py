@@ -2,7 +2,7 @@
 
 A worker receives a monochrome frame. Only quantized feature projections leave
 enrollment. Treat those descriptors as sensitive vehicle identifiers.
-The detector assumes a bounded, roughly horizontal, bright rectangular plate.
+The detector fits a bounded bright quadrilateral and corrects moderate tilt.
 It rejects ambiguous matches and never attempts unconstrained OCR.
 """
 
@@ -14,8 +14,12 @@ from math import ceil, floor, isfinite
 
 import numpy as np
 
+from .plate_geometry import quadrilaterals, rectify
+
 _MIN_WIDTH = 96
 _MAX_WIDTH = 768
+_COMPACT_WIDTH = 68
+_COMPACT_HEIGHT = 12
 _MIN_BRIGHT = 144
 _MIN_CONTRAST = 78
 _GLYPH_DIM = 80
@@ -28,16 +32,19 @@ _ENROLL = (
     "Use a bright, tightly marked seven-character plate with visible vehicle detail"
 )
 _HINTS = {
+    "invalid": "Mark one car or its full plate inside the photo.",
+    "compact": "Use a closer view. Include the whole bright plate, ideally at least 96 × 20 px.",
+    "ambiguous": "More than one possible plate. Narrow the selection to a single vehicle.",
     "small": "The bright plate itself needs at least 96 × 20 px. Use a closer, sharper photo.",
     "interior": "The area inside the dark frame needs at least 96 × 20 px. Use a closer photo.",
     "large": "Draw around the plate alone. If the plate is wider than 768 px, use a wider shot.",
     "dark": "The marked area is too dark. Try a brighter photo with the plate evenly lit.",
     "contrast": "Too little contrast between light and dark areas. Use a sharper photo without glare.",
-    "edges": "Could not locate both long edges of the plate. Mark all four corners in a straighter view.",
+    "edges": "Could not locate both long edges of the plate. Include the whole plate in the search area or use a clearer photo.",
     "loose": "The plate does not fill the box. Draw tightly around the bright plate, leaving the bumper outside the box.",
-    "crowded": "Too many possible plate edges. Redraw the box around one plate, excluding the frame and grille.",
+    "crowded": "Too many possible plate edges. Narrow the search area to one vehicle.",
     "characters": "Could not separate seven characters in one row. Use a sharper, straight-on view with all characters visible.",
-    "margin": "The plate is too close to the photo edge. Use a wider photo with space around the bumper and lights. Keep the box tight.",
+    "margin": "The plate is too close to the photo edge. Use a wider photo with space around the bumper and lights.",
     "body": "Too little detail around the plate. Use an evenly lit photo showing the bumper, grille or lights.",
     "similar": "The two vehicle views look too similar. Use one front photo and one rear photo showing the surrounding bodywork.",
     "different": "The front and rear plate patterns do not match. Check the vehicle and retake the less clear view.",
@@ -86,7 +93,7 @@ def _runs(mask):
     return np.flatnonzero(changes).reshape(-1, 2).T
 
 
-def _candidates(gray, area):
+def _candidates(gray, area, *, corners=False):
     """Try level and modestly sloped plates with bounded row realignment."""
     left, top, right, bottom = area
     roi = gray[top:bottom, left:right]
@@ -135,12 +142,25 @@ def _candidates(gray, area):
                 continue
             box = (left + x1, top + low, left + x2, top + high)
             if any(
-                max(abs(a - b) for a, b in zip(other, box, strict=True)) <= 2
-                for other, _ in boxes
+                max(abs(a - b) for a, b in zip(row[0], box, strict=True)) <= 2
+                for row in boxes
             ):
                 continue
             plate = roi[np.arange(y1, y2)[:, None] + delta, np.arange(x1, x2)]
-            boxes.append((box, plate))
+            if corners:
+                start, end = int(delta[0]), int(delta[-1])
+                quad = np.array(
+                    [
+                        (left + x1, top + y1 + start),
+                        (left + x2, top + y1 + end),
+                        (left + x2, top + y2 + end),
+                        (left + x1, top + y2 + start),
+                    ],
+                    dtype=float,
+                )
+                boxes.append((box, plate, quad))
+            else:
+                boxes.append((box, plate))
             if len(boxes) > 16:
                 raise ReferenceIssue("crowded")
     return boxes
@@ -240,25 +260,42 @@ def _rim(edge):
     return int(np.logical_and.accumulate((margin < 126).mean(axis=1) > 0.75).sum())
 
 
-def _glyphs(plate):
+def _glyphs(plate, *, compact=False, source=None):
     # A marked rectangle may still include the dark outer border. Discard it
-    # before estimating contrast, without relaxing minimum reading resolution.
+    # before measuring native resolution. Compact views require four fitted
+    # edges and undergo the same seven-character and comparison checks.
+    native_h, native_w = plate.shape
+    top, left = _rim(plate), _rim(plate.T)
     plate = plate[
-        _rim(plate) : len(plate) - _rim(plate[::-1]),
-        _rim(plate.T) : plate.shape[1] - _rim(plate.T[::-1]),
+        top : native_h - _rim(plate[::-1]), left : native_w - _rim(plate.T[::-1])
     ]
     h, w = plate.shape
-    if w < _MIN_WIDTH or h < 20:
+    if compact and (w < _COMPACT_WIDTH or h < _COMPACT_HEIGHT):
+        raise ReferenceIssue("compact", (w, h))
+    if not compact and (w < _MIN_WIDTH or h < 20):
         raise ReferenceIssue("interior", (w, h))
     dark, bright = np.percentile(plate, (4, 85))
     if bright < _MIN_BRIGHT:
         raise ReferenceIssue("dark")
     if bright - dark < _MIN_CONTRAST:
         raise ReferenceIssue("contrast")
+    fine_grid = source is not None and compact and native_w < 144
+    if fine_grid:
+        # After all native size and contrast checks, sample the original
+        # quadrilateral at subpixel intervals. A single, slightly slanted
+        # ink bridge can otherwise fuse adjacent characters on a small plate.
+        fw, fh = round(1.5 * native_w), round(1.5 * native_h)
+        fine = rectify(*source, fw, fh)
+        plate = fine[
+            round(top * fh / native_h) : round((top + h) * fh / native_h),
+            round(left * fw / native_w) : round((left + w) * fw / native_w),
+        ]
+        h, w = plate.shape
     ink = np.clip(
         (float(bright) - plate.astype(np.float32)) / float(bright - dark), 0, 1
     )
-    mask = ink >= 0.5
+    # Ignore faint interpolation fringes when separating compact characters.
+    mask = ink >= (0.55 if fine_grid else 0.5)
     if not 0.07 <= mask.mean() <= 0.49:
         raise ValueError(_ENROLL)
     # Columns separate glyphs. Ignore short hyphens and the country panel.
@@ -371,6 +408,15 @@ def validate_descriptor(descriptor):
     _decode(descriptor)
 
 
+def _descriptor(glyphs, widths, body):
+    return {
+        "v": _VERSION,
+        "p": glyphs.tobytes().hex(),
+        "w": widths.tolist(),
+        "c": body.tobytes().hex(),
+    }
+
+
 def enroll(gray, box):
     """Fit a marked plate. Never include a pixel crop or text in the result."""
     area = _rect(gray, box)
@@ -410,13 +456,77 @@ def enroll(gray, box):
             if failure[0] == "loose":
                 failure = ("characters", None)
             continue
-        return {
-            "v": _VERSION,
-            "p": glyphs.tobytes().hex(),
-            "w": widths.tolist(),
-            "c": body.tobytes().hex(),
-        }
+        return _descriptor(glyphs, widths, body)
     raise ReferenceIssue(*failure)
+
+
+def _automatic_candidates(gray, area):
+    """Use projective corners, retaining the previous shear for existing profiles."""
+    for quad, crop in quadrilaterals(
+        gray, area, _COMPACT_WIDTH, _MAX_WIDTH, _COMPACT_HEIGHT
+    ):
+        box = tuple(map(round, (*quad.min(axis=0), *quad.max(axis=0))))
+        yield box, quad, crop, True
+    for box, crop, quad in _candidates(gray, area, corners=True):
+        yield box, quad, crop, False
+
+
+def _readings(gray, area):
+    """Group multiple projections of one plate. Never choose between vehicles."""
+    left, top, right, bottom = area
+    if right - left < _COMPACT_WIDTH or bottom - top < _COMPACT_HEIGHT:
+        raise ReferenceIssue("compact", (right - left, bottom - top))
+    marked = gray[top:bottom, left:right]
+    if marked.max() < _MIN_BRIGHT:
+        raise ReferenceIssue("dark")
+    if np.ptp(marked) < _MIN_CONTRAST:
+        raise ReferenceIssue("contrast")
+    found = []
+    failure = "edges"
+    for box, quad, crop, rectified in _automatic_candidates(gray, area):
+        try:
+            glyphs, widths = _glyphs(crop, compact=rectified, source=(gray, quad))
+        except ReferenceIssue as exc:
+            if failure == "edges":
+                failure = exc.reason
+            continue
+        except ValueError:
+            failure = "characters"
+            continue
+        if found:
+            first = found[0][0]
+            # A broken border can yield a shorter fragment nested in the
+            # same plate. Only group boxes that share most of both axes.
+            if any(
+                min(first[i + 2], box[i + 2]) - max(first[i], box[i])
+                < 0.70 * max(first[i + 2] - first[i], box[i + 2] - box[i])
+                for i in (0, 1)
+            ):
+                raise ReferenceIssue("ambiguous")
+        body = _vehicle(gray, box)
+        found.append((box, quad, glyphs, widths, body))
+    if not found:
+        raise ReferenceIssue(failure)
+    # A higher threshold can split off the last glyph. Use the most complete
+    # projection for enrollment and never match a narrower fragment by itself.
+    longest = max(row[0][2] - row[0][0] for row in found)
+    return [row for row in found if row[0][2] - row[0][0] >= 0.95 * longest]
+
+
+def locate(gray, box):
+    """Locate a single plate in a loose selection, returning features and corners."""
+    try:
+        area = _rect(gray, box)
+    except ValueError:
+        raise ReferenceIssue("invalid") from None
+    try:
+        _, quad, glyphs, widths, body = _readings(gray, area)[0]
+    except ReferenceIssue:
+        raise
+    except ValueError:
+        raise ReferenceIssue("crowded") from None
+    h, w = gray.shape
+    return _descriptor(glyphs, widths, body), (quad / (w, h)).tolist()
 
 
 def _cosine(a, b):
@@ -475,30 +585,26 @@ def match(gray, region, references):
         area = _rect(gray, region)
         aliases, glyphs, widths, bodies = _references(references)
         result = None
-        for box, crop in _candidates(gray, area):
-            try:
-                plate, width = _glyphs(crop)
-            except ValueError:
-                continue
+        for box, _, plate, width, body in _readings(gray, area):
             recognised = _same_plate(_cosine(plate, glyphs), widths - width)
             matches = np.flatnonzero(recognised.reshape(-1, 2).any(axis=1))
-            if len(matches) != 1:
+            if not len(matches):
+                continue
+            if len(matches) > 1:
                 return None
             vehicle = matches[0]
             alias = aliases[vehicle]
-            scores = _cosine(_vehicle(gray, box), bodies[2 * vehicle : 2 * vehicle + 2])
+            scores = _cosine(body, bodies[2 * vehicle : 2 * vehicle + 2])
             if max(scores) < 0.88 or abs(scores[0] - scores[1]) < 0.12:
                 return None
             index = int(scores[1] > scores[0])
             if not recognised[2 * vehicle + index]:
                 return None
             side = ("front", "rear")[index]
-            if result is not None and (
-                (alias, side) != result[:2]
-                or max(abs(a - b) for a, b in zip(result[2], box, strict=True)) > 3
-            ):
+            if result is None:
+                result = (alias, side, box)
+            elif (alias, side) != result[:2]:
                 return None
-            result = (alias, side, box)
         if result:
             alias, side, box = result
             h, w = gray.shape

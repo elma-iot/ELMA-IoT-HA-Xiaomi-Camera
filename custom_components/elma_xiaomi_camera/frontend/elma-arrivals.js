@@ -10,6 +10,20 @@ const STEPS = [
   ["Fixed landmark", "Mark a permanent textured area outside the search area, such as brickwork. Use at least 48 × 48 pixels."],
 ];
 const COLORS = ["#ffd24a", "#60dffe", "#8af5a2", "#ffaadb"];
+const DIRECTIONS = {down:[0,1],up:[0,-1],left:[-1,0],right:[1,0]};
+const WHOLE = [0,0,1,1];
+const normalized = value => Number.isFinite(value) && value >= 0 && value <= 1;
+const validArea = box => Array.isArray(box) && box.length === 4 && box.every(normalized) &&
+  box[0] < box[2] && box[1] < box[3];
+function validCorners(points) {
+  // The server returns four distinct corners in clockwise screen order.
+  return Array.isArray(points) && points.length === 4 &&
+    points.every(p => Array.isArray(p) && p.length === 2 && p.every(normalized)) &&
+    points.every(([x,y],i)=>{
+      const [a,b] = points[(i+1)%4], [c,d] = points[(i+2)%4];
+      return (a-x)*(d-y) - (b-y)*(c-x) > 0;
+    });
+}
 const directions = "Settings → Devices & services → ELMA-IoT Xiaomi Camera → Configure → Vehicle arrivals";
 // Inline controls keep the panel usable before HA's icon modules load.
 const paths = {
@@ -29,7 +43,7 @@ const paths = {
 const icon = name => '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths[name] + '"/></svg>';
 const template = `
 <style>
-  :host{display:block;width:100%;height:100%;min-width:0;overflow:auto;container-type:inline-size;
+  :host{display:block;width:100%;height:100%;min-width:0;overflow:auto;scrollbar-gutter:stable;container-type:inline-size;
     background:var(--primary-background-color,#f4f6f8);color:var(--primary-text-color,#18232f);
     font:400 14px/1.5 var(--paper-font-body1_-_font-family,system-ui,sans-serif);
     --paper:var(--card-background-color,#fff);--ink:var(--primary-text-color,#18232f);
@@ -100,14 +114,19 @@ const template = `
   #detail{grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:16px;row-gap:4px;padding-block:14px}
   #actions{grid-column:2;grid-row:1/3}#help{grid-column:1;padding-left:38px}
   #guide small{display:block;margin-top:4px;font-variant-numeric:tabular-nums}
-  #selection[data-warning=true]{color:var(--primary-text-color,inherit);font-weight:600;
-    border-inline-start:3px solid var(--warning-color,#de9c22);padding-inline-start:8px}
+  #directionLabel,.advanced{display:flex;gap:9px;align-items:center}
+  #directionLabel{margin-top:8px;font-weight:550}
+  #direction{min-height:40px;padding-block:5px}
+  .advanced{cursor:pointer;min-height:36px;font-size:13px}
+  .advanced input{width:18px;height:18px;accent-color:var(--accent);flex-shrink:0}
+  #number[data-candidate=true]{background:#52ffcb}
+  #actions{max-width:310px} #range{color:var(--action);font-weight:550}
   #guide>div{min-width:0;overflow-wrap:anywhere}
   #guide{display:flex;align-items:start;gap:12px} #guide .step{box-shadow:inset 0 0 0 3px var(--marker);color:#19212a;background:#fff}
   #guide h3{margin-bottom:3px} #saveHint{font-size:13px} #next{margin-top:16px}
   @container(max-width:1120px){
     #grid #detail{grid-template-columns:minmax(0,1fr);row-gap:10px}
-    #grid #actions{grid-area:auto}#grid #help{padding-left:0}
+    #grid #actions{grid-area:auto;max-width:none}#grid #help{padding-left:0}
   }
   @container(max-width:940px){
     #grid{grid-template-columns:minmax(0,1fr)}
@@ -152,8 +171,9 @@ const template = `
       grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr) auto auto}
     #focus #tools{justify-content:space-between;padding:6px 12px;gap:6px;border-bottom:1px solid var(--line)}
     #focus #detail{max-height:39dvh;grid-template-columns:minmax(0,1fr);padding:10px 12px;gap:8px}
-    #focus #actions{grid-column:1;grid-row:3}#focus #actions button{flex:1;min-height:44px}
-    #focus #guide{gap:9px}
+    #focus #actions{grid-column:1;grid-row:3;max-width:none}#focus #actions button{flex:1;min-height:44px}
+    #focus #guide{gap:9px;overflow:auto;min-height:0}
+    #focus #detail{grid-template-rows:minmax(0,1fr) auto auto}
   }
   @media(max-height:520px) and (orientation:landscape){
     #focus #editor{grid-template-areas:"stage exit" "stage tools" "stage detail";
@@ -165,6 +185,9 @@ const template = `
     #focus #detail{max-height:none;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto auto;
       padding:4px 8px 6px;gap:4px;font-size:13px;line-height:1.35}
     #focus #guide{height:100%;overflow:auto}
+    #focus #guide>div{display:flex;flex-direction:column}
+    #focus #directionLabel{order:-1;margin:0 0 4px;gap:4px;font-size:12px}
+    #focus #direction{padding:4px;font-size:14px}
     #focus #task{font-size:14px}
     #focus #notice{overflow:auto;max-height:20dvh}
     #focus #actions{grid-area:3/1;gap:4px}
@@ -195,7 +218,7 @@ const template = `
   </div>
   <div class="message" id="notice" role="status" aria-live="polite" hidden></div>
   <div id="empty"><h2>Calibrate a fixed driveway view</h2>
-    <p>Choose a CW700S to mark one lane and enroll vehicles. Images are processed by your Home Assistant. Monitoring stays off during setup.</p></div>
+    <p>Choose a CW700S and draw one area where arriving plates pass. Home Assistant finds the plate in each reference photo for you to confirm. Monitoring stays off during setup.</p></div>
   <div id="grid" hidden>
     <section id="editor" aria-labelledby="title">
       <div id="bar" class="row pad"><h2 id="title" style="margin-right:auto"></h2>
@@ -231,12 +254,22 @@ const template = `
       </div>
       <div id="detail" class="pad stack">
         <div id="guide"><span id="number" class="step"></span>
-          <div><h3 id="task"></h3><p id="hint"></p><small id="selection" hidden></small></div>
+          <div><h3 id="task" aria-live="polite"></h3><p id="hint"></p><small id="selection" hidden></small>
+            <label id="directionLabel" for="direction">Arrival
+              <select id="direction" aria-label="Direction of travel from far to near">
+                <option value="down">↓ Down</option><option value="up">↑ Up</option>
+                <option value="left">← Left</option><option value="right">→ Right</option>
+              </select>
+            </label>
+          </div>
         </div>
         <small id="help" hidden>Drag to mark. Adjust the last rectangle by its corners. Pinch or use ± to zoom. Pan with two fingers or Move.</small>
         <div class="row end" id="actions">
+          <button id="range" class="plain" hidden>Whole photo</button>
           <button id="check" title="Compare this still with the current draft">Test match</button>
-          <button id="use" class="primary">Use lane</button>
+          <button id="use" class="primary">Use area</button>
+          <button id="accept" class="primary" hidden>Confirm plate</button>
+          <button id="adjust" hidden>Adjust area</button>
         </div>
       </div>
     </section>
@@ -244,12 +277,13 @@ const template = `
       <div class="stack">
         <div class="row"><span class="step">1</span><h2>Lane calibration</h2></div>
         <button id="lane" aria-pressed="true"></button>
+        <label class="advanced" for="advanced"><input type="checkbox" id="advanced">Advanced · draw four rectangles</label>
       </div>
       <div class="stack">
         <div class="row"><span class="step">2</span><h2>Vehicle references</h2></div>
         <select id="vehicle" aria-label="Vehicle alias"></select>
         <div class="tabs"><button id="front"></button><button id="rear"></button></div>
-        <small>Mark both ends of the same vehicle. ELMA compares visual features without reading plate numbers.</small>
+        <small>Find and confirm the front and rear of the same vehicle. ELMA compares visual features without reading plate numbers.</small>
         <button id="remove" class="plain danger">Remove vehicle</button>
       </div>
       <div class="stack">
@@ -315,6 +349,10 @@ class ElmaArrivals extends HTMLElement {
   #idle;
   #raw;
   #boxes = [];
+  #candidate;
+  #whole = false;
+  #advanced = false;
+  #alias = SLOTS[0];
   #touches = new Map();
   #drag;
   #zoom = 1;
@@ -342,7 +380,7 @@ class ElmaArrivals extends HTMLElement {
     this.attachShadow({mode:"open"}).innerHTML = template;
     const $ = this.#$;
     for (const id of ["refresh","prepare","reopen","capture","check","save","remove","delete","use","lane","front","rear",
-      "choose","undo","pan","clear","minus","plus","fit","discard","expand"]) {
+      "choose","undo","pan","clear","minus","plus","fit","discard","expand","range","accept","adjust"]) {
       $(id).onclick = () => this.#click(id);
     }
     $("focus").oncancel = event => {
@@ -350,7 +388,20 @@ class ElmaArrivals extends HTMLElement {
       this.#drawingMode(false);
     };
     $("camera").onchange = () => this.#select($("camera").value);
-    $("vehicle").onchange = () => this.#edit("front");
+    $("vehicle").onchange = () => this.#edit("front",$("vehicle").value);
+    $("direction").onchange = () => { this.#message(""); this.#paint(); };
+    $("advanced").onchange = () => {
+      if (this.#busy || this.#mode !== "lane") return;
+      if (this.#boxes.length > 1 && !confirm("Keep the search area and discard the other drawn rectangles?")) {
+        $("advanced").checked = this.#advanced;
+        return;
+      }
+      this.#advanced = $("advanced").checked;
+      this.#boxes = this.#boxes.slice(0,1);
+      this.#message("");
+      this.#render();
+      this.#paint();
+    };
     $("file").onchange = () => {
       const file = $("file").files[0];
       $("file").value = "";
@@ -446,6 +497,9 @@ class ElmaArrivals extends HTMLElement {
     this.#draft = this.#selected = undefined;
     this.#capturing = this.#dirty = this.#busy = false;
     this.#mode = "lane";
+    this.#advanced = false;
+    this.#alias = SLOTS[0];
+    this.#$("direction").value = "down";
     this.#$("file").value = "";
     this.#$("vehicle").replaceChildren();
     this.#wipe();
@@ -455,6 +509,8 @@ class ElmaArrivals extends HTMLElement {
     this.#fitScale = 0;
     this.#raw?.close();
     this.#raw = this.#shot = undefined;
+    this.#candidate = undefined;
+    this.#whole = false;
     this.#boxes = [];
     this.#pan = false;
     this.#zoom = 1;
@@ -486,11 +542,32 @@ class ElmaArrivals extends HTMLElement {
     else this.#poll();
     this.#render();
   }
-  #edit(mode) {
-    this.#mode = mode;
-    this.#message("");
-    this.#wipe();
+  #edit(mode,alias=this.#alias) {
+    if (mode !== this.#mode || alias !== this.#alias) {
+      if (this.#busy || !SLOTS.includes(alias) || ((this.#candidate || this.#boxes.length) &&
+          !confirm("Switch selection? The photo stays open, but unconfirmed markings will be discarded."))) {
+        this.#$("vehicle").value = this.#alias;
+        return;
+      }
+      this.#mode = mode;
+      this.#alias = alias;
+      this.#candidate = undefined;
+      this.#whole = this.#pan = false;
+      this.#boxes = [];
+      this.#zoom = 1;
+      this.#left = this.#top = 0;
+      this.#cancel();
+      this.#message("");
+      this.#render();
+    }
     this.#$("editor").scrollIntoView({block:"nearest"});
+  }
+  #searchArea() {
+    return this.#boxes[0] ?? (this.#whole ? WHOLE : this.#draft?.region ?? WHOLE);
+  }
+  #matchesSelection(found) {
+    return found && this.#shot && found.shot === this.#shot && found.draft === this.#draft?.draft &&
+      found.vehicle === this.#alias && found.side === this.#mode;
   }
   #drawingMode(expanded) {
     const $ = this.#$, modal = $("focus"), editor = $("editor"), button = $("expand");
@@ -528,7 +605,7 @@ class ElmaArrivals extends HTMLElement {
       return this.#request("open",{camera:this.#selected.id});
     }
     if (!this.#draft) return;
-    const vehicle = $("vehicle").value;
+    const vehicle = this.#alias;
     switch(id) {
       case "expand": if (this.#shot && !this.#selected.monitoring) this.#drawingMode(true); return;
       case "prepare": {
@@ -544,6 +621,22 @@ class ElmaArrivals extends HTMLElement {
       case "front": case "rear": case "lane": return this.#edit(id);
       case "choose": return $("file").click();
       case "undo": this.#boxes.pop(); this.#paint(); this.#message(""); return this.#render();
+      case "range":
+        this.#whole = !this.#whole || this.#boxes.length > 0;
+        this.#boxes = [];
+        this.#message("");
+        this.#pan = false;
+        return this.#scale(1);
+      case "adjust":
+        this.#candidate = undefined;
+        this.#pan = false;
+        this.#message("");
+        return this.#scale(1);
+      case "accept":
+        if (this.#matchesSelection(this.#candidate)) {
+          this.#request("accept",{shot:this.#shot,candidate:this.#candidate.key});
+        }
+        return;
       case "clear": this.#message(""); return this.#wipe();
       case "pan": this.#pan = !this.#pan; return this.#render();
       case "plus": case "minus": case "fit":
@@ -555,9 +648,13 @@ class ElmaArrivals extends HTMLElement {
         if (confirm("Permanently delete this camera’s saved calibration and all its vehicle references?")) this.#request("delete");
         return;
       case "check": return this.#request("check",{shot:this.#shot});
-      case "use": return this.#mode === "lane"
-        ? this.#request("lane",{shot:this.#shot,boxes:this.#boxes})
-        : this.#request("reference",{shot:this.#shot,vehicle,side:this.#mode,box:this.#boxes[0]});
+      case "use":
+        if (this.#mode !== "lane") {
+          if (!this.#candidate) this.#request("locate",{shot:this.#shot,vehicle,side:this.#mode,box:this.#searchArea()});
+          return;
+        }
+        if (this.#advanced) return this.#request("lane",{shot:this.#shot,boxes:this.#boxes});
+        return this.#request("area",{shot:this.#shot,box:this.#boxes[0],direction:$("direction").value});
       case "capture": case "save": return this.#request(id);
     }
   }
@@ -660,6 +757,12 @@ class ElmaArrivals extends HTMLElement {
     const current = () => this.#active && this.isConnected && epoch === this.#epoch && allowed(this.#ha);
     const body = {action,...extra};
     if (this.#draft) body.draft = this.#draft.draft;
+    // A candidate is single-use and bound to this exact draft, photo and side.
+    // A failed acceptance leaves the still in place for a fresh search.
+    if (this.#candidate && action !== "check") {
+      this.#candidate = undefined;
+      this.#paint();
+    }
     if (action === "upload") this.#wipe();
     this.#capturing = action === "capture";
     this.#busy = true;
@@ -672,6 +775,7 @@ class ElmaArrivals extends HTMLElement {
       }
       await this.#lastCall;
       if (!current() || (this.#capturing && document.hidden)) return;
+      if (body.shot && (body.shot !== this.#shot || document.hidden)) return;
       const call = Promise.resolve(ha.callApi("POST",API,body));
       this.#lastCall = call.then(result=>{
         if (!current() && action === "open") return release(ha,result?.draft);
@@ -720,21 +824,40 @@ class ElmaArrivals extends HTMLElement {
       } else if (action === "check") {
         if (typeof result.message !== "string") throw Error();
         this.#message(result.message);
+      } else if (action === "locate") {
+        if (!this.#matchesSelection(body) || document.hidden) return;
+        if (!validCorners(result?.corners) || typeof result.candidate !== "string" ||
+            !result.candidate || result.candidate.length > 256) {
+          return this.#message("No usable outline. Adjust the area and try again.",true);
+        }
+        this.#candidate = {...body,key:result.candidate,corners:result.corners};
+        this.#pan = false;
+        this.#zoom = 1;
+        this.#left = this.#top = 0;
       } else {
-        if (!result.draft || !result.vehicles || typeof result.lane !== "boolean") throw Error();
+        if (!result.draft || !result.vehicles || typeof result.lane !== "boolean" ||
+            (result.lane && !validArea(result.region))) throw Error();
         this.#draft = result;
-        this.#dirty = ["lane","reference","remove"].includes(action);
-        const vehicle = $("vehicle").value || SLOTS[0];
+        this.#dirty = ["area","lane","accept","remove"].includes(action);
         if (action === "open" || action === "delete") this.#mode = "lane";
-        if (action === "reference" && extra.side === "front" && !result.vehicles[vehicle]?.includes("rear")) {
+        if (action === "accept" && this.#mode === "front" && !result.vehicles[this.#alias]?.includes("rear")) {
           this.#mode = "rear";
         }
-        if (action === "lane") this.#mode = "front";
-        this.#wipe();
+        if (action === "lane" || action === "area") this.#mode = "front";
+        if (action === "area" && this.#shot === extra.shot) {
+          // The original expiry is unchanged. A vehicle already in the lane
+          // can be enrolled without requesting the same frame twice.
+          this.#boxes = [];
+          this.#pan = this.#whole = false;
+          this.#left = this.#top = 0;
+          this.#zoom = 1;
+          this.#drawingMode(false);
+        } else this.#wipe();
         if (action === "save") {
           this.#message("Calibration saved. Confirm monitoring separately in the integration.");
           $("next").scrollIntoView({block:"nearest"});
-        } else if (action === "delete") this.#message("Saved calibration deleted.");
+        } else if (action === "area") this.#message("Arrival area added to the draft. Use this view or choose another photo for the front plate.");
+        else if (action === "delete") this.#message("Saved calibration deleted.");
         else if (this.#dirty) this.#message("Draft updated. Save calibration to keep your changes.");
       }
     } catch (error) {
@@ -748,21 +871,14 @@ class ElmaArrivals extends HTMLElement {
   #sizeHint() {
     const label = this.#$("selection");
     const box = this.#drag?.box ?? this.#boxes.at(-1);
-    label.hidden = !this.#raw || !box;
+    label.hidden = !this.#raw || !box || !!this.#candidate;
     if (label.hidden) { label.textContent = ""; return; }
     // Match the outward rounding of the source rectangle in plate_vision.
     const [left,top,right,bottom] = box;
     const {width,height} = this.#raw;
     const w = Math.ceil(right*width) - Math.floor(left*width);
     const h = Math.ceil(bottom*height) - Math.floor(top*height);
-    const plate = this.#mode !== "lane";
-    const small = plate && (w < 96 || h < 20);
-    const large = plate && (w > 844 || h > 390);
-    label.dataset.warning = String(small || large);
-    const advice = small ? " · Too small. The plate itself needs 96 × 20 px. Try a closer photo." :
-      large ? " · Too large. Mark just the plate or use a wider view." :
-      plate ? " · Keep the box tight around the plate." : "";
-    label.textContent = w + " × " + h + " source px" + advice;
+    label.textContent = w + " × " + h + " source px";
   }
 
   #render() {
@@ -771,6 +887,7 @@ class ElmaArrivals extends HTMLElement {
     $("camera").disabled = !this.#active || busy || !this.#cameras.length;
     this.#renderReadiness();
     $("grid").hidden = !draft || cam?.monitoring;
+    if ($("grid").hidden) this.#candidate = undefined;
     if (!this.#shot || $("grid").hidden) this.#drawingMode(false);
     $("expand").hidden = !this.#shot;
     $("expand").disabled = busy && !$("focus").open;
@@ -784,12 +901,13 @@ class ElmaArrivals extends HTMLElement {
       this.#dirty ? "Unsaved changes" : draft?.saved ? "Saved profile" : draft ? "New profile" : "Setup unavailable";
     $("status").dataset.ready = String(!busy && !this.#dirty && !!draft?.saved);
     if (!draft) return;
-    const alias = $("vehicle").value || SLOTS[0], sides = draft.vehicles[alias] || [];
+    const alias = this.#alias, sides = draft.vehicles[alias] || [];
     const lane = this.#mode === "lane", photo = !!this.#shot;
+    const advanced = lane && this.#advanced, found = !!this.#matchesSelection(this.#candidate);
     const complete = SLOTS.filter(v=>["front","rear"].every(s=>draft.vehicles[v]?.includes(s))).length;
     const partial = Object.values(draft.vehicles).length > complete;
     const ready = draft.lane && complete > 0 && !partial;
-    const n = this.#boxes.length, done = n === (lane ? 4 : 1);
+    const n = this.#boxes.length, done = n === (advanced ? 4 : 1);
     const count = n + (done ? 0 : 1);
     const vehicle = "Vehicle " + alias.slice(8);
     $("title").textContent = lane ? "Lane setup" : vehicle + " · " + this.#mode;
@@ -799,12 +917,27 @@ class ElmaArrivals extends HTMLElement {
       "Use a clear " + this.#mode + " view with the plate and surrounding bodywork visible.";
     $("placeholder").hidden = photo;
     $("image").hidden = $("tools").hidden = $("help").hidden = !photo;
-    $("number").textContent = done ? "✓" : String(count);
+    $("number").textContent = found || (lane && done) ? "✓" : lane ? String(count) : "2";
+    $("number").dataset.candidate = String(found);
     $("number").style.setProperty("--marker",COLORS[count-1]);
-    const step = done ? ["Review the selection","Undo to redraw, or add this selection to your draft."] :
-      lane ? STEPS[n] : ["Mark the " + this.#mode + " plate","Draw tightly around the whole bright plate, at least 96 pixels wide. Keep the bumper visible in the photo."];
-    $("task").textContent = (!done && lane ? count + " of 4 · " : "") + step[0];
+    const whole = this.#whole || !draft.region;
+    const step = advanced ? (done ? ["Review the selection","Undo to redraw, or add this selection to your draft."] : STEPS[n]) :
+      lane ? (done ? ["Check direction","Point from far to near. ELMA sets both zones and the landmark."] :
+        draft.lane && photo ? ["Review the lane","The dashed rectangles show the current layout. Draw a new area to replace it."] :
+        ["Draw one arrival area","Include the full path of the arriving plate. Keep parked vehicles and the garage outside."]) :
+      found ? ["Check the highlighted plate", "Confirm only if the outline matches the " + this.#mode + " plate of " + alias + ". Otherwise adjust and retry."] :
+      ["Find the " + this.#mode + " plate", n ? "Search inside your rectangle. Drag again to replace it." :
+        whole ? "Search the whole photo, or draw a broad area around one vehicle." :
+        "The dashed lane is selected. For a parked vehicle, choose Whole photo or draw a different area."];
+    $("task").textContent = (!done && advanced ? count + " of 4 · " : "") + step[0];
     $("hint").textContent = step[1];
+    $("directionLabel").hidden = !lane || advanced;
+    $("direction").disabled = busy;
+    $("advanced").parentElement.hidden = !lane;
+    $("advanced").checked = this.#advanced;
+    $("advanced").disabled = busy;
+    $("help").textContent = found ? "Pinch or use ± to inspect. Pan with two fingers or Move." :
+      "Drag to mark. Adjust the latest rectangle by its corners. Pinch or use ± to zoom.";
     this.#sizeHint();
     $("vehicle").replaceChildren(...SLOTS.map(v=>{
       const refs = draft.vehicles[v] ?? [];
@@ -815,9 +948,9 @@ class ElmaArrivals extends HTMLElement {
       $(side).textContent = (side === "front" ? "Front" : "Rear") + (sides.includes(side) ? " ✓" : "");
       $(side).setAttribute("aria-pressed",String(this.#mode === side));
     }
-    $("lane").textContent = draft.lane ? "Lane marked ✓ · Redraw" : "Mark lane";
+    $("lane").textContent = draft.lane ? "Review arrival area ✓" : "Mark arrival area";
     $("lane").setAttribute("aria-pressed",String(lane));
-    $("saveHint").textContent = !draft.lane ? "Mark all four rectangles to define the lane." :
+    $("saveHint").textContent = !draft.lane ? (advanced ? "Mark all four rectangles to define the lane." : "Mark the arrival area and choose a direction.") :
       partial ? "Complete both views or remove any unfinished vehicles." :
       !complete ? "Add both views for at least one vehicle." :
       complete + (complete === 1 ? " vehicle ready" : " vehicles ready") + " · Both views marked";
@@ -825,11 +958,19 @@ class ElmaArrivals extends HTMLElement {
     $("remove").hidden = !sides.length;
     $("remove").disabled = $("delete").disabled = busy;
     $("delete").hidden = !draft.saved;
-    $("save").disabled = busy || !this.#dirty || !ready;
+    $("save").disabled = busy || found || !this.#dirty || !ready;
+    $("check").hidden = found || !ready;
     $("check").disabled = busy || !ready || !photo;
-    $("use").disabled = busy || !done || !photo;
-    $("use").textContent = lane ? "Use lane" : "Use " + this.#mode + " view";
-    $("undo").disabled = busy || !n;
+    $("use").hidden = found;
+    $("use").disabled = busy || found || (lane && !done) || !photo;
+    $("use").textContent = advanced ? "Use lane" : lane ? "Use area" : "Find plate";
+    $("range").hidden = lane || !photo || found || (!n && !draft.region);
+    $("range").disabled = busy || found;
+    $("range").textContent = !n && this.#whole ? "Restore lane area" : "Whole photo";
+    $("accept").hidden = $("adjust").hidden = !found;
+    $("accept").disabled = $("adjust").disabled = !found || busy;
+    $("accept").textContent = "Confirm " + this.#mode;
+    $("undo").disabled = busy || found || !n;
     $("fit").textContent = (Math.round(this.#zoom * 10)/10) + "×";
     $("minus").disabled = $("pan").disabled = busy || this.#zoom <= 1;
     $("plus").disabled = busy || this.#zoom >= 10;
@@ -854,6 +995,69 @@ class ElmaArrivals extends HTMLElement {
     this.#top = Math.min(dy,Math.max(-dy,this.#top));
     return {w,h,width,height,x:(w-width)/2+this.#left,y:(h-height)/2+this.#top};
   }
+  #arrow(ctx,l,t,w,h) {
+    const [dx,dy] = DIRECTIONS[this.#$("direction").value] ?? DIRECTIONS.down;
+    const length = (dx ? w : h) * .56;
+    if (length < 16) return;
+    const head = Math.min(14,length*.25);
+    const cx=l+w/2, cy=t+h/2;
+    const a=cx-dx*length/2, b=cy-dy*length/2;
+    const x=cx+dx*length/2, y=cy+dy*length/2;
+    ctx.save();
+    ctx.lineCap = ctx.lineJoin = "round";
+    ctx.beginPath();
+    ctx.moveTo(a,b);
+    ctx.lineTo(x,y);
+    for (const sign of [-1,1]) {
+      ctx.moveTo(x,y);
+      ctx.lineTo(x-head*dx+sign*dy*head*.7,y-head*dy+sign*dx*head*.7);
+    }
+    ctx.strokeStyle = "#0c1b2c";
+    ctx.lineWidth = 8;
+    ctx.stroke();
+    ctx.strokeStyle = "#f9fcff";
+    ctx.lineWidth = 4;
+    ctx.stroke();
+    if (length >= 55 && Math.min(w,h) >= 66) {
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.font = "bold 13px system-ui";
+      for (const [text,px,py] of [["Far",a-dx*21,b-dy*16],["Near",x+dx*24,y+dy*16]]) {
+        ctx.lineWidth = 4;
+        ctx.strokeStyle = "#0c1b2c";
+        ctx.strokeText(text,px,py);
+        ctx.fillStyle = "#fff";
+        ctx.fillText(text,px,py);
+      }
+    }
+    ctx.restore();
+  }
+  #outline(ctx,{x,y,width,height,w,h}) {
+    const points = this.#candidate.corners.map(([u,v])=>[x+u*width,y+v*height]);
+    const polygon = new Path2D();
+    polygon.moveTo(...points[0]);
+    for (const p of points.slice(1)) polygon.lineTo(...p);
+    polygon.closePath();
+    const shade = new Path2D(polygon);
+    shade.rect(0,0,w,h);
+    ctx.fillStyle = "#08111d80";
+    ctx.fill(shade,"evenodd");
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = "#08111d";
+    ctx.stroke(polygon);
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#52ffcb";
+    ctx.stroke(polygon);
+    ctx.fillStyle = "#52ffcb";
+    ctx.strokeStyle = "#08111d";
+    ctx.lineWidth = 2;
+    for (const p of points) {
+      ctx.beginPath();
+      ctx.arc(...p,4.5,0,Math.PI*2);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
   #paint() {
     if (!this.#raw) return;
     this.#sizeHint();
@@ -865,10 +1069,19 @@ class ElmaArrivals extends HTMLElement {
     if (c.height !== dh) c.height = dh;
     const ctx = c.getContext("2d");
     ctx.setTransform(dw/w,0,0,dh/h,0,0);
+    ctx.setLineDash([]);
     ctx.clearRect(0,0,w,h);
     ctx.drawImage(this.#raw,x,y,width,height);
+    if (this.#matchesSelection(this.#candidate)) return this.#outline(ctx,{x,y,width,height,w,h});
     const boxes = [...this.#boxes];
     if (this.#drag?.box) boxes[boxes.length-(this.#drag.edit ? 1 : 0)] = this.#drag.box;
+    const lane = this.#mode === "lane", preview = !boxes.length;
+    if (preview && this.#draft?.lane && !this.#whole && !(lane && this.#advanced)) {
+      const {region,outside,approach,anchor} = this.#draft;
+      boxes.push(region);
+      if (lane && [outside,approach,anchor].every(validArea)) boxes.push(outside,approach,anchor);
+      ctx.setLineDash([8,5]);
+    }
     boxes.forEach(([a,b,r,s],i)=>{
       const l = x+a*width, t = y+b*height, bw = (r-a)*width, bh = (s-b)*height;
       ctx.lineWidth = 4;
@@ -877,7 +1090,8 @@ class ElmaArrivals extends HTMLElement {
       ctx.lineWidth = 2;
       ctx.strokeStyle = ctx.fillStyle = COLORS[i];
       ctx.strokeRect(l,t,bw,bh);
-      if (this.#mode === "lane") {
+      if (lane && !this.#advanced && !preview) this.#arrow(ctx,l,t,bw,bh);
+      if (lane && (this.#advanced || preview)) {
         ctx.font = "600 13px system-ui";
         const full = (i+1)+" · "+STEPS[i][0];
         const title = ctx.measureText(full).width+28 < bw ? full : String(i+1);
@@ -886,7 +1100,7 @@ class ElmaArrivals extends HTMLElement {
         ctx.fillStyle = "#121e2a";
         ctx.fillText(title,left+6,top+16);
       }
-      if (i === boxes.length-1 && !this.#pan) {
+      if (!preview && i === boxes.length-1 && !this.#pan) {
         ctx.strokeStyle = "#0a1825";
         ctx.fillStyle = COLORS[i];
         for (const cx of [l,l+bw]) for (const cy of [t,t+bh]) {
@@ -947,14 +1161,15 @@ class ElmaArrivals extends HTMLElement {
     if (this.#touches.size > 1) { this.#drag = undefined; this.#paint(); return; }
     // Keep feedback from moving the canvas under an active pointer.
     const detail = this.#$("detail");
-    if (this.#$("focus").open) detail.style.height = detail.offsetHeight+"px";
+    detail.style.height = detail.offsetHeight+"px";
     this.#drawingSize = e.currentTarget.getBoundingClientRect();
     const origin = this.#normalized(point);
     const opposite = this.#corner(point,e.pointerType !== "mouse");
-    if (this.#pan) this.#drag = {move:true};
+    const single = this.#mode !== "lane" || !this.#advanced;
+    if (this.#pan || this.#candidate) this.#drag = {move:true};
     else if (opposite) this.#drag = {origin:opposite, edit:true};
-    else if (origin.every(v=>0 <= v && v <= 1) && this.#boxes.length < (this.#mode === "lane" ? 4 : 1)) {
-      this.#drag = {origin};
+    else if (origin.every(v=>0 <= v && v <= 1) && (single || this.#boxes.length < 4)) {
+      this.#drag = {origin,edit:single && this.#boxes.length===1};
     }
   }
   #move(e) {
