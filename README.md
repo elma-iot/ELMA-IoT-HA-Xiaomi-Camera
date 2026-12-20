@@ -4,9 +4,9 @@
 
 View supported Xiaomi Home cameras in Home Assistant using a directly authorized owner account. Each camera has a native camera entity, connection status, response time and a reconnect button. Available settings depend on the camera model.
 
-**Alpha · 0.2.0a3** · [Download the installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a3/elma_xiaomi_camera-0.2.0a3.zip) · [Release notes](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/tag/v0.2.0a3) · [Privacy and security](SECURITY.md)
+**Alpha · 0.2.0a4** · [Download the installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a4/elma_xiaomi_camera-0.2.0a4.zip) · [Release notes](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/tag/v0.2.0a4) · [Privacy and security](SECURITY.md)
 
-[Upgrade](#upgrade-to-alpha-3) · [Check, automate or roll back updates](#manage-versions) · [Camera overlay and YAML](#camera-overlay) · [Standalone controls](#experimental-controls) · [Dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a3/elma_xiaomi_camera-dashboard-0.2.0a3.zip)
+[Upgrade](#upgrade-to-alpha-4) · [Check, automate or roll back updates](#manage-versions) · [Camera overlay and YAML](#camera-overlay) · [Standalone controls](#experimental-controls) · [Dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a4/elma_xiaomi_camera-dashboard-0.2.0a4.zip)
 
 Streaming requires a Xiaomi cloud grant. Home Assistant receives encrypted video directly from the camera over your LAN. No separate streaming service, developer account or vendor application binary is required. This is an independent community integration. Xiaomi can change or withdraw access to the consumer service.
 
@@ -26,19 +26,21 @@ Use the Xiaomi account that **owns** the cameras. Shared devices are excluded. C
 
 1. In HACS, open the menu in the upper right and select **Custom repositories**.
 2. Paste `https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera` and select **Integration** as the type. Choose **Add**.
-3. Find **ELMA-IoT Xiaomi Camera** in HACS and select **Download**. Choose `v0.2.0a3` for the experimental controls. If HACS hides prereleases, see the update instructions below.
+3. Find **ELMA-IoT Xiaomi Camera** in HACS and select **Download**. Choose `v0.2.0a4` for the experimental controls. If HACS hides prereleases, see the update instructions below.
 4. Restart Home Assistant Core when it is safe to interrupt your automations. Refresh the browser.
 
 This is a [HACS custom repository](https://www.hacs.xyz/docs/faq/custom_repositories/). Adding it to HACS does not sign you in to Xiaomi.
 
-### Upgrade to Alpha 3
+### Upgrade to Alpha 4
 
-**Before upgrading**, check any automations using the left and right buttons. Alpha 3 swaps the original horizontal directions. Cameras already using the older swap keep their direction. The new default zoom can affect all viewers of a PTZ-enabled CW700S. Use `zoom: digital` to limit changes to the browser.
+Alpha 4 sends microphone audio over Home Assistant's existing secure WebSocket. This keeps speech uploads out of the queue for video requests. The video player and your camera preferences stay the same. No new dashboard resource is needed for `custom:elma-camera`. After the upgrade, refresh each browser tab. If you use the separate `custom:elma-push-to-talk` card, update its two JavaScript files too. See [video delay and playback settings](#reducing-live-video-delay).
 
-On Alpha 2, enable the [HACS prerelease switch](https://www.hacs.xyz/docs/use/entities/switch/) for this repository and refresh its information. Back up Home Assistant. Open the gear beside the ELMA hub and select **Check for updates**. Review **v0.2.0a3** and confirm. Automatic updates skip alpha releases. For a direct HACS upgrade, follow these steps.
+**Upgrading from Alpha 2 or earlier?** Check any automations using the left and right buttons. Alpha 3 swaps the original horizontal directions. Cameras already using the older swap keep their direction. The new default zoom can affect all viewers of a PTZ-enabled CW700S. Use `zoom: digital` to limit changes to the browser.
+
+On Alpha 2 or 3, enable the [HACS prerelease switch](https://www.hacs.xyz/docs/use/entities/switch/) for this repository and refresh its information. Back up Home Assistant. Open the gear beside the ELMA hub and select **Check for updates**. Review **v0.2.0a4** and confirm. Automatic updates skip alpha releases. For a direct HACS upgrade, follow these steps.
 
 1. Back up Home Assistant. Keep the existing integration entry and camera entities.
-2. In HACS, open **ELMA-IoT Xiaomi Camera → ⋮ → Update information**. Select **Redownload → Need a different version?** and choose **v0.2.0a3**. If this is your first HACS download, select **Download**. If the tag is hidden, use the versioned manual ZIP below.
+2. In HACS, open **ELMA-IoT Xiaomi Camera → ⋮ → Update information**. Select **Redownload → Need a different version?** and choose **v0.2.0a4**. If this is your first HACS download, select **Download**. If the tag is hidden, use the versioned manual ZIP below.
 3. Restart Core when it is safe to interrupt automations. Check an existing live view before enabling new controls.
 4. Open **Settings → Devices & services → ELMA-IoT Xiaomi Camera → Configure → Camera preferences**. Select specific cameras for each feature. New controls start disabled, including on cameras added later. Saving the options reloads the integration and interrupts its current streams.
 
@@ -46,7 +48,7 @@ See [HACS version selection](https://www.hacs.xyz/docs/use/repositories/dashboar
 
 ### Manual installation
 
-Back up your Home Assistant configuration first. Extract the [installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a3/elma_xiaomi_camera-0.2.0a3.zip) to a temporary directory. Replace the old component folder with the ZIP's `custom_components/elma_xiaomi_camera` folder in your Home Assistant configuration directory under `custom_components`. Verify that `/config/custom_components/elma_xiaomi_camera/manifest.json` exists. Keep a copy of any older version outside the component directory. Restart Core when safe.
+Back up your Home Assistant configuration first. Extract the [installable ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a4/elma_xiaomi_camera-0.2.0a4.zip) to a temporary directory. Replace the old component folder with the ZIP's `custom_components/elma_xiaomi_camera` folder in your Home Assistant configuration directory under `custom_components`. Verify that `/config/custom_components/elma_xiaomi_camera/manifest.json` exists. Keep a copy of any older version outside the component directory. Restart Core when safe.
 
 ## Manage versions
 
@@ -75,7 +77,7 @@ Skip this section if your existing integration is already set up.
 
 ## Camera overlay
 
-After installing **0.2.0a3**, restart Core when safe and refresh the browser. In **Settings → Devices & services → ELMA-IoT Xiaomi Camera → gear beside the hub → Camera preferences**, select each camera for the controls you want. Movement, position recall, siren and talk require separate opt-in. Saving camera preferences briefly interrupts streams.
+After installing **0.2.0a4**, restart Core when safe and refresh the browser. In **Settings → Devices & services → ELMA-IoT Xiaomi Camera → gear beside the hub → Camera preferences**, select each camera for the controls you want. Movement, position recall, siren and talk require separate opt-in. Saving camera preferences briefly interrupts streams.
 
 In **Edit dashboard → Add card → Manual**, paste this and replace the entity with the camera on the ELMA device page.
 
@@ -98,10 +100,24 @@ Tap the video to expand the same player. Use the eye button to hide or restore c
 
 1. **Speaker** · Choose **H.264 (HLS)** or **HEVC (HLS)** and **Enable audio monitoring in HLS playback** in Camera preferences. Tap the speaker to listen or mute. This action never requests your PC or phone microphone. MJPEG is silent.
 2. **Microphone** · In Camera preferences, choose the camera under **Experimental Mi 360 2K and C300 push-to-talk** or **Experimental CW700S push-to-talk (unverified)**. A crossed-out microphone opens setup guidance. A camera selected for indoor talk grants no access to an outdoor speaker.
-3. Open Home Assistant over **HTTPS** as an administrator on Windows or your phone. On live video, hold the microphone, grant permission if prompted and wait for **Microphone live**. If the permission prompt interrupts the press, hold again. Release to stop. Each press lasts at most 12 seconds.
+3. Open Home Assistant over **HTTPS** as an administrator on Windows or your phone. On live video, hold the microphone, grant permission if prompted and wait for **Microphone live**. If the first touch says **Release, then hold again**, or the permission prompt interrupts the press, release and hold again. Release to stop. Each press lasts at most 12 seconds.
 4. To listen and talk together, turn on the speaker and hold the microphone. Use headphones to reduce echo. HLS may be delayed. Set `mute_while_talking: true` to mute listening during speech and tap the speaker to resume.
 
 The Mi 360 2K played synthetic test tones. CW700S and C300 speaker output and live speech remain unverified on physical cameras. The camera controls its speaker volume. Test only when safe. The card tolerates short upload delays, discards stale speech and stops the mic on sustained network stalls. If you see **Network stalled**, release the mic, check the connection to Home Assistant and try again on the LAN.
+
+### Reducing live video delay
+
+Start with **one live card** on a separate view. Close other live camera tabs, then reload the view. Compare the camera clock to the same camera in Xiaomi Home. A clock offset on the camera can make a wall-clock comparison misleading.
+
+[Home Assistant's low-latency HLS](https://www.home-assistant.io/integrations/stream/#ll-hls---low-latency-hls) needs several browser requests. On HTTP/1.1, the [2026.12 player](https://github.com/home-assistant/frontend/blob/20261125.5/src/components/ha-hls-player.ts#L340-L372) can switch to regular HLS above two simultaneous players on a page. Keep one or two live cards per view and use still previews or separate views for the rest.
+
+| Goal | Camera preferences |
+| --- | --- |
+| Live video with listening | Keep **HEVC (HLS)** if the browser plays it smoothly. Enable audio monitoring. The MJPEG FPS slider has no effect on HEVC passthrough. |
+| Faster feedback while aiming | Try **MJPEG (silent)** at **6–8 fps**. Listening is unavailable. Hold-to-talk remains separate. MJPEG can use more bandwidth per viewer. |
+| Browser has HEVC playback problems | Try **H.264 (HLS)**. Converting HEVC uses extra CPU and keeps the HLS buffer. |
+
+The playback option affects the entire hub. Saving camera preferences briefly interrupts its streams. The default profile selector applies to CW700S. Mi 360 and C300 use their own profiles.
 
 ### Lighting and siren
 
@@ -605,7 +621,7 @@ For microphone controls over the video, use the [camera overlay](#camera-overlay
 
 The Mi 360 2K played synthetic test tones. CW700S and C300 speaker output and live microphone speech still need verification. The default MJPEG preview is silent. For camera audio, use compatible HLS playback and enable audio separately. HLS delay can make conversation difficult. If you installed an older standalone microphone card, replace both of its JavaScript files with this release's versions.
 
-1. Enable talk for the selected camera in **Configure → Camera preferences**. Download the [dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a3/elma_xiaomi_camera-dashboard-0.2.0a3.zip). HACS installs the integration separately.
+1. Enable talk for the selected camera in **Configure → Camera preferences**. Download the [dashboard ZIP](https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/releases/download/v0.2.0a4/elma_xiaomi_camera-dashboard-0.2.0a4.zip). HACS installs the integration separately.
 2. Copy only `elma-push-to-talk.js` and `elma-voice-processor.js` together into `/config/www/elma/`. Register **only** `/local/elma/elma-push-to-talk.js` as a JavaScript module in dashboard resources. Reload the browser.
 3. Open Home Assistant over **HTTPS** as an administrator. Wait for the selected camera to stream. Hold the button, grant microphone access if prompted, and wait for **Microphone live**. Release to mute. A press ends after 12 seconds at most.
 

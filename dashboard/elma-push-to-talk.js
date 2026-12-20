@@ -1,8 +1,81 @@
 // Optional local Lovelace module. This card never touches the microphone on load.
 const processor = new URL("./elma-voice-processor.js", import.meta.url);
 
+// Use only the existing authenticated HA connection. A subscription alone never
+// opens the camera speaker. Confirm only while the original press is still held.
+function secureTalkConnection(connection) {
+  const socket = connection?.socket;
+  const endpoint = new URL("/api/websocket", location.origin);
+  endpoint.protocol = "wss:";
+  return socket?.readyState === 1 && socket.url === endpoint.href &&
+    typeof connection.subscribeMessage === "function";
+}
+
+function talkSocket(p, stop) {
+  const {connection, socket} = p;
+  const current = () => !p.abort.signal.aborted && secureTalkConnection(connection) &&
+    connection.socket === socket && p.ha.connection === connection;
+  if (!current()) throw Error("Secure HA connection required");
+  return new Promise((resolve, reject) => {
+    let handler, unsubscribe, ack, ready = false;
+    const fail = () => {
+      if (!p.abort.signal.aborted) stop("Speaker connection ended · microphone off");
+    };
+    const cancel = async fn => {
+      try { await fn(); } catch { /* HA may already have closed this login. */ }
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeEventListener("close", fail);
+      reject(Error("Press closed"));
+      ack?.reject(Error("Upload cancelled"));
+      ack = undefined;
+      if (unsubscribe) cancel(unsubscribe);
+    };
+    const send = bytes => {
+      // Never queue audio on a congested socket or follow an HA reconnect.
+      if (!current() || socket.bufferedAmount > 8192) throw Error("Socket unavailable");
+      socket.send(bytes);
+    };
+    const receive = event => {
+      if (p.abort.signal.aborted) return;
+      if (!current() || event?.ended) return fail();
+      if (!handler && Number.isInteger(event?.handler) && event.handler >= 1 && event.handler <= 255) {
+        handler = event.handler;
+        try { send(Uint8Array.of(handler, 255)); } catch { fail(); }
+      } else if (handler && !ready && event?.ready === true) {
+        ready = true;
+        clearTimeout(timer);
+        resolve(body => new Promise((ok, err) => {
+          if (ack || p.sequence >= 150) throw Error("Invalid upload");
+          const bytes = new Uint8Array(body.byteLength + 2);
+          bytes[0] = handler;
+          bytes[1] = p.sequence++;
+          bytes.set(new Uint8Array(body), 2);
+          ack = {sequence:bytes[1], resolve:ok, reject:err};
+          send(bytes);
+        }));
+      } else if (ready && ack && event?.ack === ack.sequence) {
+        ack.resolve();
+        ack = undefined;
+      } else {
+        fail();
+      }
+    };
+    const timer = setTimeout(fail, 5000);
+    p.abort.signal.addEventListener("abort", cleanup, {once:true});
+    socket.addEventListener("close", fail, {once:true});
+    connection.subscribeMessage(receive, {
+      type:"elma_xiaomi_camera/talk", entity_id:p.entity
+    }, {resubscribe:false}).then(unsub => {
+      if (p.abort.signal.aborted) cancel(unsub);
+      else unsubscribe = unsub;
+    }).catch(fail);
+  });
+}
+
 // Keep the overlay and optional standalone card interoperable without extra resources.
-// At most one POST in flight plus the two most recent 80 ms microphone blocks.
+// At most one upload in flight plus the two most recent 80 ms microphone blocks.
 async function sendSpeech(p, data, post, stop) {
   if (p.abort.signal.aborted) return;
   if (!(data instanceof ArrayBuffer) || data.byteLength !== 2560) {
@@ -76,6 +149,11 @@ class ElmaPushToTalk extends HTMLElement {
       if (!e.isTrusted || !e.isPrimary || e.button !== 0 || this.press) return;
       e.preventDefault();
       this.button.setPointerCapture(e.pointerId);
+      if ((e.pointerType === "touch" || e.pointerType === "pen") &&
+          navigator.userActivation?.hasBeenActive === false) {
+        this.status.textContent = "Release, then hold again to talk";
+        return;
+      }
       this.begin();
     });
     this.button.addEventListener("keydown", e => {
@@ -111,8 +189,11 @@ class ElmaPushToTalk extends HTMLElement {
     const live = camera?.state === "streaming";
     const ready = !!(optedIn && live && this.ha.user?.is_admin && this.ha.connected !== false
       && window.isSecureContext && location.protocol === "https:" && processor.origin === location.origin
+      && (camera.attributes.elma_talk_ws !== true || secureTalkConnection(this.ha.connection))
       && navigator.mediaDevices?.getUserMedia && window.AudioWorkletNode);
-    if (!ready) this.end();
+    if (!ready || (this.press && (this.press.connection !== this.ha.connection ||
+        this.press.user !== this.ha.user.id ||
+        (this.press.useSocket && this.press.socket !== this.ha.connection?.socket)))) this.end();
     else if (this.button.disabled) this.status.textContent = "Microphone off";
     this.button.disabled = !ready;
     this.button.textContent = (this.press ? "Release to mute · " : "Hold to talk · ")
@@ -146,11 +227,15 @@ class ElmaPushToTalk extends HTMLElement {
 
   async begin() {
     if (this.press || this.button.disabled || !this.isConnected || document.hidden) return;
+    if (this.ha.states[this.entity]?.attributes?.elma_talk_ws === true &&
+        !secureTalkConnection(this.ha.connection)) return;
     const p = this.press = {ha:this.ha, entity:this.entity, sequence:0, busy:false, pending:[],
+      connection:this.ha.connection, user:this.ha.user.id, socket:this.ha.connection?.socket,
       abort:new AbortController(), lease:crypto.randomUUID().replaceAll("-", "")};
     this.button.setAttribute("aria-pressed", "true");
     this.update();
     this.status.textContent = "Connecting · release to cancel";
+    p.useSocket = p.ha.states[p.entity].attributes.elma_talk_ws === true;
     p.timeout = setTimeout(() => this.end("Time limit reached · microphone off"), 12000);
     try {
       p.context = new AudioContext({sampleRate:16000});
@@ -168,25 +253,40 @@ class ElmaPushToTalk extends HTMLElement {
       }
       p.media = media;
       for (const track of media.getTracks()) {
-        track.onended = () => { if (this.press === p) this.end(); };
+        track.onended = track.onmute = () => { if (this.press === p) this.end(); };
       }
-      p.starting = true;
-      await this.post(p, "start");
+      if (p.useSocket) {
+        p.upload = await talkSocket(p, message => {
+          if (this.press === p) this.end(message);
+        });
+      } else {
+        // Compatibility with an older backend. Never switch transports mid-press.
+        p.starting = true;
+        await this.post(p, "start");
+      }
       if (this.press !== p) {
-        await this.post(p, "stop").catch(() => {});
+        if (p.starting) await this.post(p, "stop").catch(() => {});
         return;
       }
       p.node = new AudioWorkletNode(p.context, "elma-voice", {numberOfOutputs:0});
       p.lastInput = performance.now();
       p.node.onprocessorerror = () => { if (this.press === p) this.end(); };
+      const watchInput = () => {
+        clearTimeout(p.idle);
+        p.idle = setTimeout(() => {
+          if (this.press === p) this.end("Audio interrupted · microphone off");
+        }, 650);
+      };
       p.node.port.onmessage = ({data}) => {
         if (this.press !== p) return;
-        return sendSpeech(p, data, body => this.post(p, "pcm", body), message => {
+        watchInput();
+        return sendSpeech(p, data, p.upload ?? (body => this.post(p, "pcm", body)), message => {
           if (this.press === p) this.end(message);
         });
       };
       p.source = p.context.createMediaStreamSource(media);
       p.source.connect(p.node);
+      watchInput();
       this.status.textContent = "Microphone live · release to mute";
     } catch {
       if (this.press === p) this.end("Microphone off · check permissions and the live view");
@@ -198,6 +298,7 @@ class ElmaPushToTalk extends HTMLElement {
     if (!p) return;
     this.press = null;
     clearTimeout(p.timeout);
+    clearTimeout(p.idle);
     clearTimeout(p.deadline);
     p.pending.length = 0;
     p.media?.getTracks().forEach(track => track.stop());

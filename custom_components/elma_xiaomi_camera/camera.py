@@ -89,6 +89,7 @@ class PreviewCamera(Camera):
             attrs["elma_audio"] = True
         if getattr(self._binding, "speaker", None) is not None:
             attrs["elma_push_to_talk"] = True
+            attrs["elma_talk_ws"] = True
         return attrs
 
     @property

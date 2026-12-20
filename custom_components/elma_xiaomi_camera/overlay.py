@@ -14,7 +14,7 @@ from .const import DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
 _PATH = Path(__file__).parent / "frontend"
-_VERSION = "0.2.0a3"
+_VERSION = "0.2.0a4"
 _FILES = ("camera", "style", "gestures", "mic", "voice-processor")
 _BASE = f"/{DOMAIN}/{_VERSION}/"
 _MODULE = _BASE + "elma-camera.js"

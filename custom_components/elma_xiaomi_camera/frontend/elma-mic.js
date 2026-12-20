@@ -1,8 +1,81 @@
 // Hold only. The surrounding camera overlay owns the visible status message.
 const processor = new URL("./elma-voice-processor.js", import.meta.url);
 
+// Use only the existing authenticated HA connection. A subscription alone never
+// opens the camera speaker. Confirm only while the original press is still held.
+function secureTalkConnection(connection) {
+  const socket = connection?.socket;
+  const endpoint = new URL("/api/websocket", location.origin);
+  endpoint.protocol = "wss:";
+  return socket?.readyState === 1 && socket.url === endpoint.href &&
+    typeof connection.subscribeMessage === "function";
+}
+
+function talkSocket(p, stop) {
+  const {connection, socket} = p;
+  const current = () => !p.abort.signal.aborted && secureTalkConnection(connection) &&
+    connection.socket === socket && p.ha.connection === connection;
+  if (!current()) throw Error("Secure HA connection required");
+  return new Promise((resolve, reject) => {
+    let handler, unsubscribe, ack, ready = false;
+    const fail = () => {
+      if (!p.abort.signal.aborted) stop("Speaker connection ended · microphone off");
+    };
+    const cancel = async fn => {
+      try { await fn(); } catch { /* HA may already have closed this login. */ }
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      socket.removeEventListener("close", fail);
+      reject(Error("Press closed"));
+      ack?.reject(Error("Upload cancelled"));
+      ack = undefined;
+      if (unsubscribe) cancel(unsubscribe);
+    };
+    const send = bytes => {
+      // Never queue audio on a congested socket or follow an HA reconnect.
+      if (!current() || socket.bufferedAmount > 8192) throw Error("Socket unavailable");
+      socket.send(bytes);
+    };
+    const receive = event => {
+      if (p.abort.signal.aborted) return;
+      if (!current() || event?.ended) return fail();
+      if (!handler && Number.isInteger(event?.handler) && event.handler >= 1 && event.handler <= 255) {
+        handler = event.handler;
+        try { send(Uint8Array.of(handler, 255)); } catch { fail(); }
+      } else if (handler && !ready && event?.ready === true) {
+        ready = true;
+        clearTimeout(timer);
+        resolve(body => new Promise((ok, err) => {
+          if (ack || p.sequence >= 150) throw Error("Invalid upload");
+          const bytes = new Uint8Array(body.byteLength + 2);
+          bytes[0] = handler;
+          bytes[1] = p.sequence++;
+          bytes.set(new Uint8Array(body), 2);
+          ack = {sequence:bytes[1], resolve:ok, reject:err};
+          send(bytes);
+        }));
+      } else if (ready && ack && event?.ack === ack.sequence) {
+        ack.resolve();
+        ack = undefined;
+      } else {
+        fail();
+      }
+    };
+    const timer = setTimeout(fail, 5000);
+    p.abort.signal.addEventListener("abort", cleanup, {once:true});
+    socket.addEventListener("close", fail, {once:true});
+    connection.subscribeMessage(receive, {
+      type:"elma_xiaomi_camera/talk", entity_id:p.entity
+    }, {resubscribe:false}).then(unsub => {
+      if (p.abort.signal.aborted) cancel(unsub);
+      else unsubscribe = unsub;
+    }).catch(fail);
+  });
+}
+
 // Keep the overlay and optional standalone card interoperable without extra resources.
-// At most one POST in flight plus the two most recent 80 ms microphone blocks.
+// At most one upload in flight plus the two most recent 80 ms microphone blocks.
 async function sendSpeech(p, data, post, stop) {
   if (p.abort.signal.aborted) return;
   if (!(data instanceof ArrayBuffer) || data.byteLength !== 2560) {
@@ -86,6 +159,13 @@ class ElmaOverlayMic extends HTMLElement {
       e.preventDefault();
       e.stopPropagation();
       try { button.setPointerCapture(e.pointerId); } catch { return; }
+      // A first touch activates the document on release. Starting Web Audio
+      // on that down event can leave resume() suspended for the entire hold.
+      if ((e.pointerType === "touch" || e.pointerType === "pen") &&
+          navigator.userActivation?.hasBeenActive === false) {
+        this.#state("Release, then hold again to talk");
+        return;
+      }
       this.#begin();
     });
     button.addEventListener("keydown", e => {
@@ -160,6 +240,8 @@ class ElmaOverlayMic extends HTMLElement {
     if (ha.user?.is_admin !== true || ha.connected === false || !ha.fetchWithAuth) return "Administrator required";
     if (!window.isSecureContext || location.protocol !== "https:" || processor.origin !== location.origin)
       return "Use your HTTPS Home Assistant address to talk";
+    if (camera.attributes.elma_talk_ws === true && !secureTalkConnection(ha.connection))
+      return "Reopen Home Assistant on its own secure address to talk";
     if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode || !window.AudioContext ||
         !crypto.randomUUID || !AbortSignal.timeout) return "Open in a browser with microphone support";
     return "";
@@ -169,7 +251,8 @@ class ElmaOverlayMic extends HTMLElement {
     const reason = this.#blocked();
     const p = this.#press;
     if (p && (reason || p.entity !== this.#entity || p.user !== this.#ha.user.id ||
-        p.connection !== this.#ha.connection)) {
+        p.connection !== this.#ha.connection ||
+        (p.useSocket && p.socket !== this.#ha.connection?.socket))) {
       this.end();
       return;
     }
@@ -204,10 +287,12 @@ class ElmaOverlayMic extends HTMLElement {
   async #begin() {
     if (this.#press || this.#blocked()) return;
     const p = this.#press = {
-      ha: this.#ha, user: this.#ha.user.id, connection: this.#ha.connection, entity: this.#entity,
+      ha: this.#ha, user: this.#ha.user.id, connection: this.#ha.connection,
+      socket: this.#ha.connection?.socket, entity: this.#entity,
       lease: crypto.randomUUID().replaceAll("-", ""), sequence: 0, abort: new AbortController(), pending: []
     };
     this.#update();
+    p.useSocket = p.ha.states[p.entity].attributes.elma_talk_ws === true;
     p.limit = setTimeout(() => {
       if (this.#press === p) this.#finish("Time limit reached · microphone off");
     }, 12000);
@@ -230,11 +315,18 @@ class ElmaOverlayMic extends HTMLElement {
       p.media = media;
       const stop = () => { if (this.#press === p) this.end(); };
       for (const track of media.getTracks()) track.onended = track.onmute = stop;
-      p.starting = true;
-      await this.#post(p, "start");
+      if (p.useSocket) {
+        p.upload = await talkSocket(p, message => {
+          if (this.#press === p) this.#finish(message);
+        });
+      } else {
+        // Compatibility with an older backend. Never switch transports mid-press.
+        p.starting = true;
+        await this.#post(p, "start");
+      }
       if (!this.#current(p)) {
         // A release can reach HA before the start. Only close this old lease.
-        await this.#post(p, "stop").catch(() => {});
+        if (p.starting) await this.#post(p, "stop").catch(() => {});
         return;
       }
       p.node = new AudioWorkletNode(p.context, "elma-voice", {numberOfOutputs: 0});
@@ -247,7 +339,7 @@ class ElmaOverlayMic extends HTMLElement {
       this.#state("Microphone live · release to mute");
     } catch (error) {
       if (this.#press !== p) return;
-      if (p.starting) this.#finish("Speaker unavailable · check the live stream and talk settings");
+      if (p.starting || (p.useSocket && p.media)) this.#finish("Speaker unavailable · check the live stream and talk settings");
       else if (error?.name === "NotAllowedError") this.#finish("Allow microphone access for Home Assistant, then hold again");
       else this.#finish("Microphone off · check the input device and browser permissions");
     }
@@ -263,7 +355,7 @@ class ElmaOverlayMic extends HTMLElement {
   async #audio(p, data) {
     if (!this.#current(p)) return;
     this.#watch(p);
-    await sendSpeech(p, data, body => this.#post(p, "pcm", body), message => {
+    await sendSpeech(p, data, p.upload ?? (body => this.#post(p, "pcm", body)), message => {
       if (this.#press === p) this.#finish(message);
     });
   }
