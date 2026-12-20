@@ -16,10 +16,10 @@ class ElmaVoiceProcessor extends AudioWorkletProcessor {
       this.chunk.setInt16(this.offset, Math.round(level * 32767), true);
       this.offset += 2;
       if (this.offset === 2560) {
-        // A blocked main thread must not accumulate a recording.
+        // Drop audio if the UI thread is briefly busy. Never queue a recording.
         if (!this.credit) {
-          this.port.postMessage(null);
-          return false;
+          this.offset = 0;
+          continue;
         }
         const data = this.chunk.buffer;
         this.port.postMessage(data, [data]);

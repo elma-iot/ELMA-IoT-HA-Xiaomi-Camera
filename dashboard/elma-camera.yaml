@@ -1,6 +1,7 @@
 type: custom:elma-camera
 entity: camera.camera_1
-zoom: digital
+zoom: auto
+mute_while_talking: false
 drag_direction: grab
 tap_to_expand: true
 alarm_duration: 3

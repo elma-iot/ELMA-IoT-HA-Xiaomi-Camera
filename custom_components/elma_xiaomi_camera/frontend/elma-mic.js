@@ -1,5 +1,58 @@
 // Hold only. The surrounding camera overlay owns the visible status message.
 const processor = new URL("./elma-voice-processor.js", import.meta.url);
+
+// Keep the overlay and optional standalone card interoperable without extra resources.
+// At most one POST in flight plus the two most recent 80 ms microphone blocks.
+async function sendSpeech(p, data, post, stop) {
+  if (p.abort.signal.aborted) return;
+  if (!(data instanceof ArrayBuffer) || data.byteLength !== 2560) {
+    stop("Audio format error · microphone off");
+    return;
+  }
+  const now = performance.now();
+  const gap = now - p.lastInput;
+  if (gap >= 650) {
+    stop("Audio interrupted · microphone off");
+    return;
+  }
+  p.lastInput = now;
+  p.node.port.postMessage(1);
+  // A suspended main thread may wake with an old worklet message. Discard it.
+  if (gap > 240) {
+    p.pending.length = 0;
+    return;
+  }
+  if (p.pending.length === 2) p.pending.shift();
+  p.pending.push({data, at:now});
+  if (p.busy) return;
+  p.busy = true;
+  try {
+    while (!p.abort.signal.aborted && p.pending.length) {
+      const sentAt = performance.now();
+      while (p.pending.length && sentAt - p.pending[0].at > 180) p.pending.shift();
+      if (!p.pending.length) break;
+      let body = p.pending.shift().data;
+      if (p.pending.length) {
+        const joined = new Uint8Array(5120);
+        joined.set(new Uint8Array(body));
+        joined.set(new Uint8Array(p.pending.shift().data), 2560);
+        body = joined.buffer;
+      }
+      p.deadline = setTimeout(() => stop("Network stalled · microphone off"), 480);
+      await post(body);
+      clearTimeout(p.deadline);
+      if (performance.now() - sentAt >= 480) {
+        stop("Network stalled · microphone off");
+        return;
+      }
+    }
+  } catch {
+    stop("Speaker connection ended · microphone off");
+  } finally {
+    clearTimeout(p.deadline);
+    p.busy = false;
+  }
+}
 const holdKey = key => key === " " || key === "Enter";
 
 class ElmaOverlayMic extends HTMLElement {
@@ -96,16 +149,19 @@ class ElmaOverlayMic extends HTMLElement {
     this.end();
   }
 
-  #blocked() {
+  get unavailableReason() { return this.#blocked(true); }
+
+  #blocked(ignoreHidden = false) {
     const ha = this.#ha;
     const camera = ha?.states?.[this.#entity];
-    if (!this.isConnected || this.#suspended || document.hidden || this.hidden) return "Microphone off";
+    if (!this.isConnected || this.#suspended || document.hidden || (!ignoreHidden && this.hidden)) return "Microphone off";
     if (camera?.attributes?.elma_push_to_talk !== true) return "Enable talk for this camera first";
     if (camera.state !== "streaming") return "Open the live view to talk";
     if (ha.user?.is_admin !== true || ha.connected === false || !ha.fetchWithAuth) return "Administrator required";
-    if (!window.isSecureContext || location.protocol !== "https:" || processor.origin !== location.origin ||
-        !navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode || !window.AudioContext ||
-        !crypto.randomUUID || !AbortSignal.timeout) return "Requires HTTPS and microphone support";
+    if (!window.isSecureContext || location.protocol !== "https:" || processor.origin !== location.origin)
+      return "Use your HTTPS Home Assistant address to talk";
+    if (!navigator.mediaDevices?.getUserMedia || !window.AudioWorkletNode || !window.AudioContext ||
+        !crypto.randomUUID || !AbortSignal.timeout) return "Open in a browser with microphone support";
     return "";
   }
 
@@ -149,7 +205,7 @@ class ElmaOverlayMic extends HTMLElement {
     if (this.#press || this.#blocked()) return;
     const p = this.#press = {
       ha: this.#ha, user: this.#ha.user.id, connection: this.#ha.connection, entity: this.#entity,
-      lease: crypto.randomUUID().replaceAll("-", ""), sequence: 0, abort: new AbortController()
+      lease: crypto.randomUUID().replaceAll("-", ""), sequence: 0, abort: new AbortController(), pending: []
     };
     this.#update();
     p.limit = setTimeout(() => {
@@ -182,14 +238,18 @@ class ElmaOverlayMic extends HTMLElement {
         return;
       }
       p.node = new AudioWorkletNode(p.context, "elma-voice", {numberOfOutputs: 0});
+      p.lastInput = performance.now();
       p.node.onprocessorerror = stop;
       p.node.port.onmessage = ({data}) => this.#audio(p, data);
       p.source = p.context.createMediaStreamSource(media);
       p.source.connect(p.node);
       this.#watch(p);
       this.#state("Microphone live · release to mute");
-    } catch {
-      if (this.#press === p) this.#finish("Microphone off · check permissions and live view");
+    } catch (error) {
+      if (this.#press !== p) return;
+      if (p.starting) this.#finish("Speaker unavailable · check the live stream and talk settings");
+      else if (error?.name === "NotAllowedError") this.#finish("Allow microphone access for Home Assistant, then hold again");
+      else this.#finish("Microphone off · check the input device and browser permissions");
     }
   }
 
@@ -202,21 +262,10 @@ class ElmaOverlayMic extends HTMLElement {
 
   async #audio(p, data) {
     if (!this.#current(p)) return;
-    // One 80 ms request at a time. Never collect or retry a backlog of speech.
-    if (p.busy || !(data instanceof ArrayBuffer) || data.byteLength !== 2560) {
-      this.#finish("Connection delayed · microphone off");
-      return;
-    }
     this.#watch(p);
-    p.busy = true;
-    try {
-      p.node.port.postMessage(1);
-      await this.#post(p, "pcm", data);
-    } catch {
-      if (this.#press === p) this.#finish("Connection ended · microphone off");
-    } finally {
-      p.busy = false;
-    }
+    await sendSpeech(p, data, body => this.#post(p, "pcm", body), message => {
+      if (this.#press === p) this.#finish(message);
+    });
   }
 
   end() { this.#finish("Microphone off"); }
@@ -227,6 +276,8 @@ class ElmaOverlayMic extends HTMLElement {
     this.#press = null;
     clearTimeout(p.limit);
     clearTimeout(p.idle);
+    clearTimeout(p.deadline);
+    p.pending.length = 0;
     p.abort.abort();
     p.media?.getTracks().forEach(track => track.stop());
     p.source?.disconnect();

@@ -7,13 +7,14 @@ from homeassistant.exceptions import HomeAssistantError
 
 from . import presets
 from .entity import camera_device
-from .experiments import enabled
+from .experiments import ZOOM_LEVELS, enabled, zoom_key
 from .models import MODEL_700SA
 from .wire.controls import PropertyError
 from .wire.miss import MissError
 from .wire.session import SessionError
 
 PARALLEL_UPDATES = 0
+_SWAP_PAN = {"left": "right", "right": "left"}
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
@@ -32,7 +33,7 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
             for direction in ("left", "right", "up", "down", "stop"):
                 extra.append(Movement(entry, cam, direction))
             if cam.peer.model == MODEL_700SA:
-                for level in (1, 3, 6, 9):
+                for level in ZOOM_LEVELS:
                     extra.append(Movement(entry, cam, "zoom", level))
         if enabled(entry, cam, "presets"):
             entry.async_create_background_task(
@@ -81,7 +82,12 @@ class Movement(ButtonEntity):
         self._entry, self._cam = entry, cam
         self._action, self._value = action, value
         self._fingerprint = fingerprint
-        key = f"ptz_{action}" if value is None else f"{action}_{value}"
+        if action == "zoom":
+            key = zoom_key(value)
+        elif action == "preset":
+            key = f"preset_{value}"
+        else:
+            key = f"ptz_{action}"
         self._attr_unique_id = f"{cam.identity}_{key}"
         self._attr_translation_key = key
         self._attr_device_info = camera_device(cam)
@@ -114,10 +120,13 @@ class Movement(ButtonEntity):
                     await stream.zoom(cam.peer.model, self._value)
                 else:
                     direction = self._action
-                    if enabled(self._entry, cam, "reverse_pan"):
-                        direction = {"left": "right", "right": "left"}.get(
-                            direction, direction
-                        )
+                    # Arrows, gestures and HA actions converge here. The old
+                    # reverse_pan selection now matches the default, so never
+                    # apply it a second time when upgrading an existing hub.
+                    if direction in _SWAP_PAN and not enabled(
+                        self._entry, cam, "original_pan"
+                    ):
+                        direction = _SWAP_PAN[direction]
                     await stream.nudge(cam.peer.model, direction)
         except (MissError, PropertyError, SessionError, OSError):
             raise HomeAssistantError(

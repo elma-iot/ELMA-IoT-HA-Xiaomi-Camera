@@ -10,13 +10,14 @@ from contextlib import asynccontextmanager
 from fractions import Fraction
 
 from .cs2 import CS2Connection, CS2Error
-from .miss import MissStream
+from .miss import Codec, MissStream
 from .session import SessionError
 
 # The return audio codec is not a speaker capability advertisement.
 _C300 = "xiaomi.camera.c01a01"
 _MI360 = "chuangmi.camera.029a02"
-_LINKS = {_C300: "tcp", _MI360: "udp"}
+_CW700S = "isa.camera.700sa"
+_LINKS = {_C300: "tcp", _MI360: "udp", _CW700S: "tcp"}
 TALK_MODELS = tuple(_LINKS)
 PCM_BYTES = 1280  # 40 ms of 16 kHz mono signed little-endian 16-bit PCM
 _START = b"\x00\x00\x01\x06"
@@ -33,6 +34,20 @@ class TalkError(RuntimeError):
     def __init__(self, reason: str):
         self.reason = reason
         super().__init__(reason)
+
+
+def _check_view(stream: MissStream) -> None:
+    """Reject a known conflict with the provisional CW700S TCP/Opus profile."""
+    if (
+        not stream._active
+        or not stream._link._viewing
+        or stream._link._stage is not None
+    ):
+        raise TalkError("unavailable")
+    # Silent previews normally have no inbound audio. Do not start monitoring
+    # to probe a speaker, infer support from a codec, or try a fallback codec.
+    if stream._model == _CW700S and not stream._audio_codecs.issubset((Codec.OPUS,)):
+        raise TalkError("unavailable")
 
 
 class _Opus:
@@ -162,8 +177,7 @@ class _Channel:
         if type(pcm) is not bytes or len(pcm) != PCM_BYTES:
             raise TalkError("input")
         stream = self._stream
-        if not stream._active:
-            raise TalkError("unavailable")
+        _check_view(stream)
         now = asyncio.get_running_loop().time
         started = now()
         packets = await _run_encoder(self._encoder.encode, pcm)
@@ -177,7 +191,8 @@ class _Channel:
             delay = self._due - now()
             if delay > 0:
                 await asyncio.sleep(delay)
-            if not stream._active or now() - started > 0.15:
+            _check_view(stream)
+            if now() - started > 0.15:
                 raise TalkError("stale")
             # Allow small timer jitter without building a catch-up burst.
             self._due = max(self._due + period, now() + period - 0.002)
@@ -201,23 +216,22 @@ async def open_talk(stream: MissStream, model: str) -> AsyncIterator[_Channel]:
         type(model) is not str
         or model not in TALK_MODELS
         or type(stream) is not MissStream
+        or type(stream._model) is not str
         or stream._model != model
         or type(stream._link) is not CS2Connection
         or stream.mode != _LINKS[model]
         or stream._link.mode != stream.mode
-        or stream._link._stage is not None
-        or not stream._link._viewing
-        or not stream._active
     ):
         raise TalkError("unavailable")
+    _check_view(stream)
     if stream in _BUSY:
         raise TalkError("busy")
     _BUSY.add(stream)
     try:
         encoder = await _run_encoder(_Alaw if model == _MI360 else _Opus)
+        _check_view(stream)
         if (
-            not stream._active
-            or not stream._session._active
+            not stream._session._active
             or stream._session._deadline - time.monotonic() < _LIMIT + 2
         ):
             raise TalkError("unavailable")
@@ -228,8 +242,7 @@ async def open_talk(stream: MissStream, model: str) -> AsyncIterator[_Channel]:
             async with deadline:
                 await _speaker(stream, True)
                 await asyncio.sleep(_WARMUP)
-                if not stream._active:
-                    raise TalkError("unavailable")
+                _check_view(stream)
                 yield channel
                 completed = True
         except TimeoutError:

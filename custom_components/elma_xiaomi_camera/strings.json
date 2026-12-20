@@ -109,7 +109,7 @@
       },
       "preferences": {
         "title": "Camera preferences",
-        "description": "Saving interrupts current streams. Experimental controls are off by default. Direction and distance can vary. Siren activation, zoom and saved positions have not been tested on hardware. A failed connection can prevent a stop. Talk requires HTTPS, administrator access and the ELMA camera card or standalone microphone card.",
+        "description": "Saving briefly interrupts streams. Pan directions are swapped from the original mapping. Select Original pan direction only on cameras that need it. PTZ enables camera-side zoom on CW700S. A connection failure can prevent a movement or siren stop.\n\nListening requires HLS and audio monitoring. For talk, select the camera below and hold the card microphone over HTTPS as an administrator. CW700S talk is unverified and may produce loud sound. Test only when safe.",
         "data": {
           "interval": "Seconds between LAN checks (60–3600)",
           "playback": "Dashboard playback",
@@ -118,10 +118,11 @@
           "audio": "Enable audio monitoring in HLS playback",
           "auto_add": "Discover and add owned cameras on reload",
           "experimental_motion": "Experimental pan and tilt, plus CW700S zoom",
-          "experimental_reverse_pan": "Swap left and right on selected cameras (requires pan and tilt)",
+          "experimental_original_pan": "Original pan direction (undo the left/right swap)",
           "experimental_presets": "Experimental CW700S saved positions",
           "experimental_siren": "Experimental CW700S siren (stop depends on Xiaomi cloud)",
-          "experimental_talk": "Experimental Mi 360 2K and C300 push-to-talk"
+          "experimental_talk": "Experimental Mi 360 2K and C300 push-to-talk",
+          "experimental_outdoor_talk": "Experimental CW700S push-to-talk (unverified)"
         }
       }
     },
@@ -166,6 +167,7 @@
       "ptz_down": {"name": "Tilt down"},
       "ptz_stop": {"name": "Stop nudge"},
       "zoom_1": {"name": "Zoom 1x"},
+      "zoom_2_8": {"name": "Zoom 2.8x telephoto"},
       "zoom_3": {"name": "Zoom 3x"},
       "zoom_6": {"name": "Zoom 6x"},
       "zoom_9": {"name": "Zoom 9x"},

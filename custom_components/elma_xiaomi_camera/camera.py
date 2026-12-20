@@ -19,6 +19,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DEFAULT_FPS, DEFAULT_PLAYBACK, DOMAIN
 from .entity import camera_device
+from .models import MODEL_700SA
 from .overlay_entities import OverlayEntities
 from .pictures import Pictures
 from .playback import PlaybackError, PrivatePlayback
@@ -82,6 +83,8 @@ class PreviewCamera(Camera):
             "elma_overlay": True,
             "elma_controls": self._overlay.controls if self._overlay else {},
         }
+        if getattr(getattr(self._binding, "peer", None), "model", None) == MODEL_700SA:
+            attrs["elma_telephoto"] = 2.8
         if self._audio_enabled:
             attrs["elma_audio"] = True
         if getattr(self._binding, "speaker", None) is not None:

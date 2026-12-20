@@ -183,7 +183,9 @@ def _start_body(channel: int, quality: int, audio: bool) -> bytes:
     return _COMMAND.pack(_START) + _json(fields)
 
 
-def _decode(record: bytes, session: Session, audio: bool) -> Frame | None:
+def _decode(
+    record: bytes, session: Session, audio: bool, audio_codecs: set[Codec]
+) -> Frame | None:
     if type(record) is not bytes or len(record) < _HEADER.size:
         raise MissError("media", "short_header")
     size, identifier, sequence, flags, timestamp = _HEADER.unpack_from(record)
@@ -194,8 +196,12 @@ def _decode(record: bytes, session: Session, audio: bool) -> Frame | None:
     codec = Codec(identifier)
     if size - _PREFIX > (2 * 1024 * 1024 if codec.video else 64 * 1024):
         raise MissError("media", "oversize")
-    if not codec.video and not audio:
-        return None
+    if not codec.video:
+        # Remember the numeric profile for this view only. A client that
+        # did not opt into listening still discards the encrypted payload.
+        audio_codecs.add(codec)
+        if not audio:
+            return None
     payload = session.decode(record[_HEADER.size :])
     return Frame(codec, sequence, flags, timestamp, payload)
 
@@ -216,6 +222,7 @@ class MissStream:
         self._link = link
         self._session = session
         self._audio = audio
+        self._audio_codecs: set[Codec] = set()
         self._timeout = timeout
         self._active = True
         self._busy = False
@@ -242,12 +249,18 @@ class MissStream:
             raise MissError("motion", "invalid_direction")
         await self._control_once("nudge", _DIRECTIONS[direction])
 
-    async def zoom(self, model: str, level: int) -> None:
-        """Request a camera-side 1x, 3x, 6x or 9x setting on the CW700S."""
+    async def zoom(self, model: str, level: float) -> None:
+        """Request one CW700S zoom level, with 2.8x at the telephoto switch."""
         self._check_model(model)
-        if model != _CW700S or type(level) is not int or level not in (1, 3, 6, 9):
+        # Command 530 takes integer tenths. Never round arbitrary inputs onto
+        # another zoom level, or send the command to a different camera model.
+        if model == _CW700S and type(level) is int and level in (1, 3, 6, 9):
+            tenths = level * 10
+        elif model == _CW700S and type(level) is float and level == 2.8:
+            tenths = 28
+        else:
             raise MissError("motion", "invalid_zoom")
-        await self._control_once("zoom", level)
+        await self._control_once("zoom", tenths)
 
     async def stop_motion(self, model: str) -> None:
         """Stop only ELMA's own pulse, including a previous uncertain stop."""
@@ -298,7 +311,7 @@ class MissStream:
             raise MissError("motion", "expiring")
         if action == "zoom":
             async with _phase("zoom", min(self._timeout, _ZOOM_TIMEOUT)):
-                body = _COMMAND.pack(_ZOOM) + _json({"value": value * 10})
+                body = _COMMAND.pack(_ZOOM) + _json({"value": value})
                 await self._link.command(_PROTECTED, self._session.encode(body))
             return
         end = asyncio.get_running_loop().time() + _PULSE
@@ -354,7 +367,9 @@ class MissStream:
                     record = await self._link.media()
                     if not self._active:
                         raise MissError("media", "unavailable")
-                    frame = _decode(record, self._session, self._audio)
+                    frame = _decode(
+                        record, self._session, self._audio, self._audio_codecs
+                    )
                     if frame is not None:
                         return frame
                     await asyncio.sleep(0)

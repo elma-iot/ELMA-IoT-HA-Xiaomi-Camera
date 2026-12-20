@@ -57,7 +57,10 @@ header>*,.bottom>* {pointer-events:auto}
 [data-action=right] {grid-area:2/3}
 [data-action=down] {grid-area:3/2}
 #actions {margin-left:auto}
-#level {font-size:13px;font-variant-numeric:tabular-nums;font-weight:650;border-radius:16px}
+#level {display:flex;flex-direction:column;gap:3px;font-size:13px;font-variant-numeric:tabular-nums;font-weight:650;border-radius:16px}
+#level::after {content:attr(data-source);font-size:8px;line-height:1;letter-spacing:.02em;text-transform:uppercase;font-weight:600;color:#cdd6df}
+#level[data-source="Camera"]::after {color:var(--elma-accent)}
+[data-action=mic_help] {color:#d1dae4}
 [data-action=alarm] {color:#ffada8}
 [data-action=alarm].sounding,#sound {color:#fff;background:#b92637}
 #retry {position:absolute;left:50%;top:45%;transform:translate(-50%,-50%);border-radius:24px;padding:0 16px}

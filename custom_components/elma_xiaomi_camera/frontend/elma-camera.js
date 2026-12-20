@@ -6,7 +6,8 @@ import "./elma-mic.js";
 const ACTIONS = ["left", "right", "up", "down", "stop"];
 const OPPOSITE = {left:"right", right:"left", up:"down", down:"up"};
 const DOMAINS = {siren:"siren", night_vision:"select", spotlight:"switch", brightness:"number"};
-const LENS = [1,3,6,9];
+const LENS = [1,2.8,3,6,9];
+const zoomKey = n => "zoom_"+String(n).replace(".","_");
 const LOCAL = [1,1.5,2,3,4,6,8];
 const TOOLS = ["ptz","speaker","microphone","alarm","spotlight","night_vision","presets"];
 const icon = (action, name, title) =>
@@ -42,6 +43,7 @@ const markup = `
         <div id="actions" class="row glass" hidden>
           ${icon("listen","volume-off","Listen to camera audio")}
           <elma-overlay-mic hidden></elma-overlay-mic>
+          ${icon("mic_help","microphone-off","Microphone setup")}
           ${icon("settings","lightbulb-outline","Lighting and positions")}
           ${icon("alarm","bullhorn-outline","Siren controls")}
         </div>
@@ -81,14 +83,16 @@ function settings(c) {
   if (typeof c?.entity !== "string" || !/^camera\.[a-z0-9_]{1,128}$/.test(c.entity)) {
     throw Error("Choose an ELMA camera, for example camera.camera_1");
   }
-  const zoom = c.zoom ?? "digital", drag = c.drag_direction ?? "grab";
+  const zoom = c.zoom ?? "auto", drag = c.drag_direction ?? "grab";
   const seconds = c.alarm_duration ?? 3;
-  if (!["digital","camera","off"].includes(zoom)) throw Error("zoom must be digital, camera or off");
+  if (!["auto","digital","camera","off"].includes(zoom)) throw Error("zoom must be auto, digital, camera or off");
+  if (c.mute_while_talking !== undefined && typeof c.mute_while_talking !== "boolean")
+    throw Error("Use true or false for mute_while_talking");
   if (!["grab","follow"].includes(drag)) throw Error("drag_direction must be grab or follow");
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 5) throw Error("alarm_duration must be 1 to 5 seconds");
   if (c.name !== undefined && typeof c.name !== "string") throw Error("Use text for the camera name");
   if (c.tap_to_expand !== undefined && typeof c.tap_to_expand !== "boolean") throw Error("Use true or false for tap_to_expand");
-  return {entity:c.entity, name:c.name, zoom, drag, seconds, controls:flags(c.controls,TOOLS),
+  return {entity:c.entity, name:c.name, zoom, drag, seconds, muteOnTalk:c.mute_while_talking === true, controls:flags(c.controls,TOOLS),
     gestures:flags(c.gestures,["drag","pinch","wheel"]), tap:c.tap_to_expand !== false};
 }
 
@@ -173,8 +177,8 @@ class ElmaCameraCard extends HTMLElement {
     });
     this.mic.addEventListener("elma-mic-state", e => {
       this.talking = e.detail.active;
-      if (this.talking) this.mute(true);
-      this.buttons.listen.disabled = this.talking || !this.online || !!this.failed;
+      if (this.talking && this.cfg.muteOnTalk) this.mute(true);
+      this.buttons.listen.disabled = this.listenLocked || !this.online || !!this.failed;
       this.touch?.cancel();
       this.notify(e.detail.message,this.talking);
     });
@@ -206,6 +210,7 @@ class ElmaCameraCard extends HTMLElement {
   }
   get live() { return this.online && this.playing && this.camera.state === "streaming"; }
   get showing() { return !this.stage.classList.contains("plain"); }
+  get listenLocked() { return !!(this.talking && this.cfg?.muteOnTalk); }
 
   connectedCallback() {
     this.inView = false;
@@ -352,6 +357,7 @@ class ElmaCameraCard extends HTMLElement {
     if (this.isConnected) this.buttons.expand.focus({preventScroll:true});
   }
   notify(message,hold=false) {
+    if (this.talking && !hold) return;
     clearTimeout(this.flashTimer);
     this.ui.notice.textContent = message;
     this.ui.notice.hidden = !message;
@@ -382,9 +388,12 @@ class ElmaCameraCard extends HTMLElement {
     return this.cfg.controls.ptz && ACTIONS.every(key => this.target(key));
   }
   get levels() {
-    if (this.cfg.zoom === "digital") return LOCAL;
-    if (this.cfg.zoom === "camera" && LENS.every(n => this.target("zoom_"+n))) return LENS;
-    return [];
+    const mode = this.cfg.zoom;
+    if (mode === "off") return [];
+    if (mode === "digital") return LOCAL;
+    const ready = this.camera?.attributes?.elma_telephoto === 2.8 && LENS.every(n => this.target(zoomKey(n)));
+    if (mode === "camera") return ready ? LENS : [];
+    return ready && this.canPan ? LENS : LOCAL;
   }
   resetZoom() {
     this.index = 0;
@@ -398,8 +407,9 @@ class ElmaCameraCard extends HTMLElement {
     if (index === this.index && delta) return;
     const next = levels[index];
     if (levels === LENS) {
-      if (!await this.call("zoom_"+next,"press",{},"motion")) return;
-      this.notify("Requested camera zoom " + next + "×");
+      if (!await this.call(zoomKey(next),"press",{},"motion") || this.levels !== LENS) return;
+      const kind = next === 1 ? "wide" : next === 2.8 ? "telephoto" : "hybrid";
+      this.notify("Requested " + next + "× " + kind + " zoom for all viewers");
     } else {
       // Keep the scene under the cursor or pinch midpoint stationary.
       const scale = next / levels[this.index];
@@ -448,8 +458,10 @@ class ElmaCameraCard extends HTMLElement {
     if (key === "lamp") return this.applySetting("spotlight");
     if (this.panel && !key.startsWith("preset_")) return;
     if (ACTIONS.includes(key)) return this.move(key);
-    if (key === "listen") {
-      if (!this.cfg.controls.speaker || this.talking) return;
+    if (key === "mic_help") {
+      if (this.cfg.controls.microphone) this.notify(this.buttons.mic_help.title);
+    } else if (key === "listen") {
+      if (!this.cfg.controls.speaker || this.listenLocked) return;
       if (!this.muted) return this.mute(true);
       if (!this.camera.attributes.elma_audio) return this.notify("Enable HLS and audio in Camera preferences to listen");
       if (!this.live || !this.player?.videoElement || this.audioTrack === false) return this.notify("Waiting for a camera audio track");
@@ -611,20 +623,37 @@ class ElmaCameraCard extends HTMLElement {
     for (const key of ACTIONS) b[key].disabled = key === "stop" ? !this.online : !live;
     this.updateTouch();
     const levels = this.levels;
+    // A newly enabled or renamed zoom control must never reuse a local crop
+    // index or turn an in-progress digital pinch into physical movement.
+    if (this.lastLevels !== levels && (levels.length || this.lastLevels?.length)) {
+      this.touch?.cancel();
+      this.resetZoom();
+      this.lastLevels = levels;
+    }
     u.zoom.hidden = !levels.length;
     if (levels.length) {
       b.in.disabled = !live || this.index === levels.length-1;
       b.out.disabled = !live || this.index === 0;
       u.level.disabled = !live;
       u.level.textContent = levels[this.index] + "×";
+      u.level.dataset.source = levels === LENS ? "Camera" : "Digital";
       u.level.title = levels === LENS ? "Request camera zoom 1×" : "Reset digital zoom";
+      u.level.setAttribute("aria-label",u.level.dataset.source + " zoom " + u.level.textContent + ". " + u.level.title);
     }
     b.listen.hidden = !c.speaker;
-    b.listen.disabled = !available || !!this.talking;
+    b.listen.disabled = !available || this.listenLocked;
     if ((!live || a.elma_audio !== true) && !this.muted) this.mute(true);
-    b.listen.title = a.elma_audio ? this.muted ? "Listen to camera audio" : "Mute camera audio" : "Listening requires HLS audio";
-    this.mic.hidden = !c.microphone || !a.elma_push_to_talk || !live;
+    b.listen.title = a.elma_audio ? this.muted ? "Listen only" : "Mute camera audio" : "Listening requires HLS audio";
+    b.listen.setAttribute("aria-label",b.listen.title);
     this.mic.hass = this.ha;
+    const hint = !live ? "Open a live camera to talk" :
+      a.elma_push_to_talk !== true ? "Camera preferences → select this camera under " +
+        (a.elma_telephoto === 2.8 ? "CW700S push-to-talk" : "Mi 360 2K and C300 push-to-talk") :
+      this.mic.unavailableReason;
+    this.mic.hidden = !c.microphone || !!hint;
+    b.mic_help.hidden = !c.microphone || !hint;
+    b.mic_help.title = hint || "Microphone setup";
+    b.mic_help.setAttribute("aria-label",b.mic_help.title);
     const lamp = this.row("spotlight");
     b.settings.hidden = !((c.spotlight && (lamp || this.target("brightness"))) ||
       (c.night_vision && this.target("night_vision")) ||
@@ -634,7 +663,7 @@ class ElmaCameraCard extends HTMLElement {
     b.alarm.hidden = !c.alarm || !this.target("siren");
     b.alarm.disabled = !this.online;
     b.alarm.classList.toggle("sounding",this.row("siren")?.state === "on");
-    u.actions.hidden = [this.mic,b.listen,b.settings,b.alarm].every(el => el.hidden);
+    u.actions.hidden = [this.mic,b.mic_help,b.listen,b.settings,b.alarm].every(el => el.hidden);
     this.renderPanel();
   }
 }

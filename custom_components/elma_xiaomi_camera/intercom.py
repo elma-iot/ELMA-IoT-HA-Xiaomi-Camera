@@ -17,12 +17,15 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 
 from .const import DOMAIN
-from .experiments import enabled
+from .experiments import talk_enabled
 from .wire.talk import PCM_BYTES, TALK_MODELS, open_talk
 
 _REGISTERED = f"{DOMAIN}_intercom_view"
 _LIMIT = 15.0
 _IDLE = 0.8
+_MAX_AGE = 0.20
+_POST_PERIOD = 0.04
+_PCM_LENGTHS = (2 * PCM_BYTES, 4 * PCM_BYTES)  # 80 ms or a 160 ms catch-up pair
 
 
 class Speaker:
@@ -34,6 +37,7 @@ class Speaker:
         self._owner = None
         self._queue = None
         self._seq = 0
+        self._last_received = self._next_upload = 0.0
         self._ready = False
 
     async def _speak(self, started):
@@ -43,16 +47,20 @@ class Speaker:
                 self.cam.hub.control(speaker=True) as stream,
                 open_talk(stream, self.cam.peer.model) as channel,
             ):
+                self._last_received = time.monotonic()
                 self._ready = True
                 started.set()
                 while True:
-                    async with asyncio.timeout(_IDLE):
-                        received, pcm = await self._queue.get()
-                    if (
-                        time.monotonic() - received > 0.20
-                        or self.cam.hub.control_session() is not stream
-                    ):
+                    remaining = self._last_received + _IDLE - time.monotonic()
+                    if remaining <= 0:
                         break
+                    async with asyncio.timeout(remaining):
+                        received, pcm = await self._queue.get()
+                    if self.cam.hub.control_session() is not stream:
+                        break
+                    if time.monotonic() - received > _MAX_AGE:
+                        del pcm
+                        continue
                     await channel.send(pcm)
                     del pcm
         except Exception:  # noqa: BLE001 - never log user data or encoder errors
@@ -69,6 +77,7 @@ class Speaker:
         self._owner = owner
         self._queue = asyncio.Queue(maxsize=4)
         self._seq = 0
+        self._next_upload = 0.0
         started = asyncio.Event()
         task = self._task = asyncio.create_task(
             self._speak(started), name="ELMA speaker"
@@ -96,20 +105,29 @@ class Speaker:
 
     async def submit(self, owner, sequence, body):
         self.check_owner(owner)
+        now = time.monotonic()
         if (
             not self._ready
             or type(sequence) is not int
             or sequence != self._seq
             or type(body) is not bytes
-            or len(body) != 2 * PCM_BYTES
-            or self._queue.qsize() > 2
+            or len(body) not in _PCM_LENGTHS
+            or now - self._last_received > _IDLE
+            # Permit a pair of sequential uploads to arrive together after
+            # network jitter, but never accept a sustained burst.
+            or self._next_upload > now + _POST_PERIOD
         ):
             await self.close()
             raise web.HTTPConflict
-        now = time.monotonic()
+        self._last_received = now
+        self._next_upload = max(now, self._next_upload) + _POST_PERIOD
         self._seq += 1
-        self._queue.put_nowait((now, body[:PCM_BYTES]))
-        self._queue.put_nowait((now, body[PCM_BYTES:]))
+        # At most four unsent 40 ms blocks. Drop the oldest under pressure
+        # instead of stretching the timeline or replaying stale speech.
+        for offset in range(0, len(body), PCM_BYTES):
+            if self._queue.full():
+                self._queue.get_nowait()
+            self._queue.put_nowait((now, body[offset : offset + PCM_BYTES]))
 
     async def close(self):
         self._ready = False
@@ -138,7 +156,7 @@ def _resolve(hass, entity_id):
         if (
             record.unique_id == cam.identity + "_primary"
             and cam.speaker is not None
-            and enabled(entry, cam, "talk")
+            and talk_enabled(entry, cam)
             and cam.peer.model in TALK_MODELS
         ):
             return cam.speaker
@@ -151,7 +169,7 @@ class TalkView(HomeAssistantView):
     url = "/api/elma_xiaomi_camera/talk/{entity_id}/{operation}"
     name = "api:elma_xiaomi_camera:talk"
     requires_auth = True
-    max_body_size = 2 * PCM_BYTES + 1
+    max_body_size = max(_PCM_LENGTHS) + 1
 
     @require_admin
     async def post(self, request, entity_id, operation):
@@ -174,7 +192,7 @@ class TalkView(HomeAssistantView):
             or request.content_type != "application/octet-stream"
             or "Content-Encoding" in request.headers
             or request.content_length
-            not in ((2 * PCM_BYTES,) if operation == "pcm" else (0, None))
+            not in (_PCM_LENGTHS if operation == "pcm" else (0, None))
             or "Transfer-Encoding" in request.headers
         ):
             raise web.HTTPBadRequest
@@ -193,6 +211,8 @@ class TalkView(HomeAssistantView):
                     raise web.HTTPBadRequest
                 async with asyncio.timeout(0.4):
                     data = await request.read()
+                if len(data) != request.content_length:
+                    raise web.HTTPBadRequest
                 if _resolve(request.app[KEY_HASS], entity_id) is not speaker:
                     raise web.HTTPConflict
                 await speaker.submit(owner, int(seq), data)
@@ -203,7 +223,7 @@ class TalkView(HomeAssistantView):
 
 def setup_talk(hass, entry):
     for cam in entry.runtime_data.cameras:
-        if enabled(entry, cam, "talk") and cam.peer.model in TALK_MODELS:
+        if talk_enabled(entry, cam) and cam.peer.model in TALK_MODELS:
             if _REGISTERED not in hass.data:
                 hass.http.register_view(TalkView)
                 hass.data[_REGISTERED] = True

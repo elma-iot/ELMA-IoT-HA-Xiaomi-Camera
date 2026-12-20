@@ -185,7 +185,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     for cam in cameras:
         cam.controls = await control_coordinator.async_create(hass, entry, cam)
-    if entry.options.get("experimental_talk"):
+    if entry.options.get("experimental_talk") or entry.options.get(
+        "experimental_outdoor_talk"
+    ):
         setup_talk(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     await async_register_overlay(hass, entry)

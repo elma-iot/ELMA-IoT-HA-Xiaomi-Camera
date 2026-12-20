@@ -1,6 +1,59 @@
 // Optional local Lovelace module. This card never touches the microphone on load.
 const processor = new URL("./elma-voice-processor.js", import.meta.url);
 
+// Keep the overlay and optional standalone card interoperable without extra resources.
+// At most one POST in flight plus the two most recent 80 ms microphone blocks.
+async function sendSpeech(p, data, post, stop) {
+  if (p.abort.signal.aborted) return;
+  if (!(data instanceof ArrayBuffer) || data.byteLength !== 2560) {
+    stop("Audio format error · microphone off");
+    return;
+  }
+  const now = performance.now();
+  const gap = now - p.lastInput;
+  if (gap >= 650) {
+    stop("Audio interrupted · microphone off");
+    return;
+  }
+  p.lastInput = now;
+  p.node.port.postMessage(1);
+  // A suspended main thread may wake with an old worklet message. Discard it.
+  if (gap > 240) {
+    p.pending.length = 0;
+    return;
+  }
+  if (p.pending.length === 2) p.pending.shift();
+  p.pending.push({data, at:now});
+  if (p.busy) return;
+  p.busy = true;
+  try {
+    while (!p.abort.signal.aborted && p.pending.length) {
+      const sentAt = performance.now();
+      while (p.pending.length && sentAt - p.pending[0].at > 180) p.pending.shift();
+      if (!p.pending.length) break;
+      let body = p.pending.shift().data;
+      if (p.pending.length) {
+        const joined = new Uint8Array(5120);
+        joined.set(new Uint8Array(body));
+        joined.set(new Uint8Array(p.pending.shift().data), 2560);
+        body = joined.buffer;
+      }
+      p.deadline = setTimeout(() => stop("Network stalled · microphone off"), 480);
+      await post(body);
+      clearTimeout(p.deadline);
+      if (performance.now() - sentAt >= 480) {
+        stop("Network stalled · microphone off");
+        return;
+      }
+    }
+  } catch {
+    stop("Speaker connection ended · microphone off");
+  } finally {
+    clearTimeout(p.deadline);
+    p.busy = false;
+  }
+}
+
 class ElmaPushToTalk extends HTMLElement {
   constructor() {
     super();
@@ -93,7 +146,7 @@ class ElmaPushToTalk extends HTMLElement {
 
   async begin() {
     if (this.press || this.button.disabled || !this.isConnected || document.hidden) return;
-    const p = this.press = {ha:this.ha, entity:this.entity, sequence:0, busy:false,
+    const p = this.press = {ha:this.ha, entity:this.entity, sequence:0, busy:false, pending:[],
       abort:new AbortController(), lease:crypto.randomUUID().replaceAll("-", "")};
     this.button.setAttribute("aria-pressed", "true");
     this.update();
@@ -124,22 +177,13 @@ class ElmaPushToTalk extends HTMLElement {
         return;
       }
       p.node = new AudioWorkletNode(p.context, "elma-voice", {numberOfOutputs:0});
+      p.lastInput = performance.now();
       p.node.onprocessorerror = () => { if (this.press === p) this.end(); };
-      p.node.port.onmessage = async ({data}) => {
+      p.node.port.onmessage = ({data}) => {
         if (this.press !== p) return;
-        if (p.busy || data?.byteLength !== 2560) {
-          this.end("Connection delayed · microphone off");
-          return;
-        }
-        p.busy = true;
-        p.node.port.postMessage(1);
-        try {
-          await this.post(p,"pcm",data);
-        } catch {
-          if (this.press === p) this.end("Connection ended · microphone off");
-        } finally {
-          p.busy = false;
-        }
+        return sendSpeech(p, data, body => this.post(p, "pcm", body), message => {
+          if (this.press === p) this.end(message);
+        });
       };
       p.source = p.context.createMediaStreamSource(media);
       p.source.connect(p.node);
@@ -154,6 +198,8 @@ class ElmaPushToTalk extends HTMLElement {
     if (!p) return;
     this.press = null;
     clearTimeout(p.timeout);
+    clearTimeout(p.deadline);
+    p.pending.length = 0;
     p.media?.getTracks().forEach(track => track.stop());
     p.abort.abort();
     p.source?.disconnect();

@@ -11,7 +11,7 @@ from homeassistant.helpers.event import (
 )
 
 from .const import DOMAIN
-from .experiments import enabled
+from .experiments import ZOOM_LEVELS, enabled, zoom_key
 from .models import ACCOUNT_MODELS, MODEL_700SA
 
 
@@ -24,8 +24,9 @@ def _controls(entry, cam):
         for key in ("left", "right", "up", "down", "stop"):
             yield key, "button", f"ptz_{key}"
         if cam.peer.model == MODEL_700SA:
-            for level in (1, 3, 6, 9):
-                yield f"zoom_{level}", "button", f"zoom_{level}"
+            for level in ZOOM_LEVELS:
+                key = zoom_key(level)
+                yield key, "button", key
     if cam.peer.model == MODEL_700SA:
         yield "spotlight", "switch", "fill_light_enabled"
         yield "brightness", "number", "fill_light_brightness"
