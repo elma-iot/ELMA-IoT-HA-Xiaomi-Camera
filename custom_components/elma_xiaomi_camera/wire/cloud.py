@@ -527,7 +527,7 @@ class Service:
         self.deadline = 0
         self._owner = ""
 
-    async def call(self, url, fields):
+    async def call(self, url, fields, *, allow_favorite=False):
         check_destination(url, self.region)
         if not self._cookie or not self._secret or time.monotonic() >= self.deadline:
             self.close()
@@ -539,7 +539,7 @@ class Service:
         if stage in _PROPERTIES:
             from .controls import valid_request
 
-            if not valid_request(stage, fields):
+            if not valid_request(stage, fields, allow_favorite=allow_favorite):
                 raise CloudError(stage, "invalid_parameters")
         if path in _OPTIONS and (
             fields != _OPTIONS[path]
@@ -599,8 +599,14 @@ class Service:
     async def homes(self):
         return await self.call(origin(self.region) + _HOMES, dict(_OPTIONS[_HOMES]))
 
-    async def miot(self, stage: str, fields: dict) -> list[dict]:
+    async def miot(
+        self, stage: str, fields: dict, *, allow_favorite=False
+    ) -> list[dict]:
         """Keep MIoT property calls on the account's exact regional origin."""
         if stage not in _PROPERTIES:
             raise CloudError("properties", "operation_denied")
+        if allow_favorite is True:
+            return await self.call(
+                origin(self.region) + _PROPERTIES[stage], fields, allow_favorite=True
+            )
         return await self.call(origin(self.region) + _PROPERTIES[stage], fields)

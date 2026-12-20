@@ -1,0 +1,10 @@
+type: button
+name: Recall position 1
+icon: mdi:map-marker
+tap_action:
+  action: perform-action
+  perform_action: button.press
+  target: {entity_id: button.camera_1_recall_position_1}
+  confirmation:
+    text: Move the camera to saved position 1?
+hold_action: {action: none}

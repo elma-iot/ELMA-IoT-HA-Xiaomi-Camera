@@ -9,5 +9,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/elma-iot/ELMA-IoT-HA-Xiaomi-Camera/issues",
   "requirements": [],
-  "version": "0.1.0b3"
+  "version": "0.2.0a1"
 }

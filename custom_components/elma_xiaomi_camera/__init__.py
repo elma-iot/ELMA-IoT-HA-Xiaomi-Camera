@@ -24,13 +24,19 @@ from .const import (
     VERIFIED_PROFILES,
 )
 from .coordinator import ElmaCoordinator
+from .intercom import setup_talk
 from .models import MODEL_700SA
 from .storage import SessionStore, StorageError
 from .wire.consumer import Peer
 from .wire.hub import Hub
 
 _DIAGNOSTICS = (Platform.BINARY_SENSOR, Platform.SENSOR)
-_PLATFORMS = (*_DIAGNOSTICS, Platform.CAMERA, *control_coordinator.PLATFORMS)
+_PLATFORMS = (
+    *_DIAGNOSTICS,
+    Platform.CAMERA,
+    *control_coordinator.PLATFORMS,
+    Platform.SIREN,
+)
 
 
 @dataclass(slots=True, repr=False)
@@ -44,6 +50,8 @@ class CameraBinding:
     hub: Hub
     coordinator: ElmaCoordinator
     controls: control_coordinator.ControlCoordinator | None = None
+    siren: object | None = None
+    speaker: object | None = None
 
 
 @dataclass(slots=True, repr=False)
@@ -52,6 +60,14 @@ class AccountData:
     cameras: tuple[CameraBinding, ...]
 
     async def close(self, event=None):
+        await asyncio.gather(
+            *(
+                cam.siren.async_shutdown()
+                for cam in self.cameras
+                if getattr(cam, "siren", None)
+            ),
+            return_exceptions=True,
+        )
         self.service.close()
         await asyncio.gather(*(camera.hub.close() for camera in self.cameras))
 
@@ -145,6 +161,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     if peer.model == MODEL_700SA
                     else MODEL_PROFILES[peer.model][0],
                     audio=audio and mode != "mjpeg",
+                    require_view=True,
                 ),
                 ElmaCoordinator(hass, entry, identity=key, host=host),
             )
@@ -161,6 +178,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     for cam in cameras:
         cam.controls = await control_coordinator.async_create(hass, entry, cam)
+    if entry.options.get("experimental_talk"):
+        setup_talk(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
     return True
 

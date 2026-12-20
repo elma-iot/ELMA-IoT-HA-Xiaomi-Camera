@@ -55,6 +55,8 @@ class PreviewCamera(Camera):
             raise PlaybackError("Invalid camera identity")
         super().__init__()
         self._attr_unique_id = f"{identity}_primary"
+        if getattr(binding, "speaker", None) is not None:
+            self._attr_extra_state_attributes = {"elma_push_to_talk": True}
         self._attr_device_info = (
             camera_device(binding)
             if binding
@@ -62,6 +64,9 @@ class PreviewCamera(Camera):
         )
         self._coordinator = binding.coordinator if binding else None
         self._pictures = Pictures(binding.hub, fps) if binding else None
+        self._set_viewing = (
+            getattr(binding.hub, "set_viewing", None) if binding else None
+        )
         self._attr_frame_interval = 1 / fps
         self._viewers = 0
         self._unloaded = False
@@ -73,6 +78,8 @@ class PreviewCamera(Camera):
     def _live(self, change):
         previous = self.is_streaming
         self._viewers += change
+        if self._set_viewing:
+            self._set_viewing(self.is_streaming)
         if self.is_streaming != previous and self.hass is not None:
             self.async_write_ha_state()
 
@@ -147,6 +154,8 @@ class PreviewCamera(Camera):
 
     async def async_will_remove_from_hass(self):
         self._unloaded = True
+        if self._set_viewing:
+            self._set_viewing(False)
         if self._pictures:
             await self._pictures.aclose()
         await super().async_will_remove_from_hass()

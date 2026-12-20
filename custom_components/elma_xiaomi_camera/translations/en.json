@@ -71,14 +71,19 @@
     "step": {
       "init": {
         "title": "Camera preferences",
-        "description": "Saving changes reloads this integration and interrupts current streams.",
+        "description": "Saving interrupts current streams. Experimental controls are off by default. Direction and distance can vary. Siren activation, zoom and saved positions have not been tested on hardware. A failed connection can prevent a stop. Talk requires HTTPS, administrator access and the optional ELMA microphone card.",
         "data": {
           "interval": "Seconds between LAN checks (60–3600)",
           "playback": "Dashboard playback",
           "fps": "MJPEG frames per second (1–15)",
           "quality": "Default stream profile",
           "audio": "Enable audio monitoring in HLS playback",
-          "auto_add": "Discover and add owned cameras on reload"
+          "auto_add": "Discover and add owned cameras on reload",
+          "experimental_motion": "Experimental pan and tilt, plus CW700S zoom",
+          "experimental_reverse_pan": "Swap left and right on selected cameras (requires pan and tilt)",
+          "experimental_presets": "Experimental CW700S saved positions",
+          "experimental_siren": "Experimental CW700S siren (stop depends on Xiaomi cloud)",
+          "experimental_talk": "Experimental Mi 360 2K and C300 push-to-talk"
         }
       }
     }
@@ -95,9 +100,24 @@
       }
     },
     "button": {
+      "ptz_left": {"name": "Pan left"},
+      "ptz_right": {"name": "Pan right"},
+      "ptz_up": {"name": "Tilt up"},
+      "ptz_down": {"name": "Tilt down"},
+      "ptz_stop": {"name": "Stop nudge"},
+      "zoom_1": {"name": "Zoom 1x"},
+      "zoom_3": {"name": "Zoom 3x"},
+      "zoom_6": {"name": "Zoom 6x"},
+      "zoom_9": {"name": "Zoom 9x"},
+      "preset_1": {"name": "Recall position 1"},
+      "preset_2": {"name": "Recall position 2"},
+      "preset_3": {"name": "Recall position 3"},
       "reconnect": {
         "name": "Reconnect stream"
       }
+    },
+    "siren": {
+      "audible_alarm": {"name": "Audible alarm"}
     },
     "switch": {
       "wdr_enabled": {

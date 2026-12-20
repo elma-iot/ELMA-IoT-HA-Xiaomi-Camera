@@ -1,0 +1,21 @@
+type: horizontal-stack
+cards:
+  - type: button
+    name: Hold for siren
+    icon: mdi:bullhorn
+    tap_action: {action: none}
+    hold_action:
+      action: perform-action
+      perform_action: siren.turn_on
+      target: {entity_id: siren.camera_1_audible_alarm}
+      data: {duration: 3}
+      confirmation:
+        text: Sound the camera siren? A connection failure can prevent it from stopping.
+  - type: button
+    name: Stop siren
+    icon: mdi:bullhorn-outline
+    tap_action:
+      action: perform-action
+      perform_action: siren.turn_off
+      target: {entity_id: siren.camera_1_audible_alarm}
+    hold_action: {action: none}

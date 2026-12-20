@@ -1,0 +1,98 @@
+type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: camera.camera_1
+    camera_image: camera.camera_1
+    camera_view: live
+    aspect_ratio: "16:9"
+    show_name: true
+    show_state: false
+    tap_action: {action: more-info}
+  - type: grid
+    columns: 3
+    square: false
+    cards:
+      - type: button
+        name: 1×
+        icon: mdi:magnify
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_zoom_1x}
+        hold_action: {action: none}
+      - type: button
+        name: Up
+        icon: mdi:arrow-up
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_tilt_up}
+        hold_action: {action: none}
+      - type: button
+        name: 3×
+        icon: mdi:magnify
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_zoom_3x}
+        hold_action: {action: none}
+      - type: button
+        name: Left
+        icon: mdi:arrow-left
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_pan_left}
+        hold_action: {action: none}
+      - type: button
+        name: Stop
+        icon: mdi:stop-circle-outline
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_stop_nudge}
+        hold_action: {action: none}
+      - type: button
+        name: Right
+        icon: mdi:arrow-right
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_pan_right}
+        hold_action: {action: none}
+      - type: button
+        name: 6×
+        icon: mdi:magnify
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_zoom_6x}
+        hold_action: {action: none}
+      - type: button
+        name: Down
+        icon: mdi:arrow-down
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_tilt_down}
+        hold_action: {action: none}
+      - type: button
+        name: 9×
+        icon: mdi:magnify
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_1_zoom_9x}
+        hold_action: {action: none}
+  - type: entities
+    title: Detection and lighting
+    show_header_toggle: false
+    entities:
+      - switch.camera_1_motion_detection
+      - switch.camera_1_human_detection
+      - switch.camera_1_movement_detection
+      - select.camera_1_detection_sensitivity
+      - number.camera_1_motion_alert_interval
+      - select.camera_1_night_vision
+      - switch.camera_1_spotlight
+      - number.camera_1_spotlight_brightness

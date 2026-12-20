@@ -28,6 +28,7 @@ _WINDOW = 32
 _MEDIA_WINDOW = 256
 _GAP_WAIT = 0.6
 _MISS_PREFIX = Struct("<II")
+_SPEAKER_HEADER = Struct("<II8xQ8x")
 _MAX_OUTPUT = 128
 _MAX_AGE = 3.0
 _ORDERED_AGE = 9.0
@@ -351,6 +352,7 @@ class CS2Connection:
         self._command_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
         self._sequence = 0
+        self._speaker_sequence = 0
         self._expected: int | None = None
         self._acked = asyncio.Event()
         self._stage: str | None = None
@@ -476,7 +478,7 @@ class CS2Connection:
             if channel:
                 await self._enqueue(record)
             elif self._viewing:
-                # This read-only session awaits no more command replies.
+                # After authentication, control writes do not await a semantic response.
                 # Do not accumulate unsolicited control records behind media.
                 self._notifications += 1
             else:
@@ -590,6 +592,38 @@ class CS2Connection:
         except TimeoutError:
             pass
         raise CS2Error("command")
+
+    async def _send_speaker_opus(self, protected: bytes, timestamp_ms: int) -> None:
+        """One bounded, encrypted Opus record on the active TCP view's channel 3."""
+        if (
+            self.mode != "tcp"
+            or type(protected) is not bytes
+            or not 8 < len(protected) <= 520
+        ):
+            raise CS2Error("send")
+        await self._speaker_record(protected, timestamp_ms, 1032)
+
+    async def _send_speaker_pcma(self, protected: bytes, timestamp_ms: int) -> None:
+        """One 40 ms A-law record on the selected Mi 360 UDP link. Never retry audio."""
+        if self.mode != "udp" or type(protected) is not bytes or len(protected) != 648:
+            raise CS2Error("send")
+        await self._speaker_record(protected, timestamp_ms, 1027)
+
+    async def _speaker_record(
+        self, protected: bytes, timestamp_ms: int, codec: int
+    ) -> None:
+        if (
+            self._stage
+            or not self._viewing
+            or type(timestamp_ms) is not int
+            or not 0 < timestamp_ms < 1 << 64
+        ):
+            raise CS2Error("send")
+        header = _SPEAKER_HEADER.pack(len(protected), codec, timestamp_ms)
+        record = _LENGTH.pack(len(header) + len(protected)) + header + protected
+        frame = _DATA.pack(0xF1D0, len(record) + 4, 0xD1, 3, self._speaker_sequence)
+        self._speaker_sequence = (self._speaker_sequence + 1) & 0xFFFF
+        await self._send(frame + record)
 
     async def _take(self, queue: asyncio.Queue[bytes], stage: str) -> bytes:
         try:

@@ -1,0 +1,54 @@
+type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: camera.camera_3
+    camera_image: camera.camera_3
+    camera_view: live
+    aspect_ratio: "16:9"
+    show_name: true
+    show_state: false
+    tap_action: {action: more-info}
+  - type: grid
+    columns: 5
+    square: false
+    cards:
+      - type: button
+        name: Left
+        icon: mdi:arrow-left
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_3_pan_left}
+        hold_action: {action: none}
+      - type: button
+        name: Up
+        icon: mdi:arrow-up
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_3_tilt_up}
+        hold_action: {action: none}
+      - type: button
+        name: Stop
+        icon: mdi:stop-circle-outline
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_3_stop_nudge}
+        hold_action: {action: none}
+      - type: button
+        name: Down
+        icon: mdi:arrow-down
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_3_tilt_down}
+        hold_action: {action: none}
+      - type: button
+        name: Right
+        icon: mdi:arrow-right
+        tap_action:
+          action: perform-action
+          perform_action: button.press
+          target: {entity_id: button.camera_3_pan_right}
+        hold_action: {action: none}

@@ -10,7 +10,7 @@ from homeassistant.const import CONF_HOST, CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from . import account
+from . import account, experiments
 from .const import (
     DEFAULT_AUDIO,
     DEFAULT_FPS,
@@ -370,6 +370,32 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
             )
         }
         if "account" in getattr(entry, "data", {}):
+            for feature, models in experiments.FEATURES.items():
+                choices = [
+                    {"label": f"{cam.name} ({cam.peer.model})", "value": cam.identity}
+                    for cam in getattr(
+                        getattr(entry, "runtime_data", None), "cameras", ()
+                    )
+                    if cam.peer.model in models
+                ]
+                if choices:
+                    key = "experimental_" + feature
+                    active = entry.options.get(key, ())
+                    previous = [
+                        v["value"]
+                        for v in choices
+                        if isinstance(active, (list, tuple)) and v["value"] in active
+                    ]
+                    fields[vol.Optional(key, default=previous)] = (
+                        selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=choices,
+                                multiple=True,
+                                custom_value=False,
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                            )
+                        )
+                    )
             fields.update(
                 {
                     option("playback", DEFAULT_PLAYBACK): vol.In(

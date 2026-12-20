@@ -10,6 +10,14 @@ Use this integration only for cameras you own and networks you are authorized to
 - Home Assistant delivers video to permitted viewers. Its existing access policy, remote access and authorized camera links apply. Treat temporary viewing URLs as credentials. The integration does not start a public media server, save footage or include developer telemetry. Camera firmware and any other apps or automations you use have their own behavior.
 - The Xiaomi session is encrypted in Home Assistant storage. The key is stored separately on the same host. An administrator with access to the entire configuration or a complete backup may recover both. Restrict access and encrypt backups. Removing the integration entry removes the local session files. Review any remaining sessions in the Xiaomi account separately.
 
+## Experimental controls
+
+- All new features require per-camera opt-in. Movement and talk use an existing authorized live session. Zoom, movement and position recall can change coverage. Neither directional stop requests nor software timers guarantee a physical stop.
+- Saved-position recall and siren controls use the regional Xiaomi service. A connectivity or power failure may delay or prevent a siren stop. Restrict access to these entities. A dashboard confirmation does not protect calls made from another card or an automation.
+- The optional talk card needs HTTPS, an administrator and control permission on an enrolled, streaming camera. Only allow microphone access on your own trusted Home Assistant origin. The card sends mono PCM to the authenticated HA API during a press. HA encodes and encrypts the audio for the selected camera on the LAN. Avoid logging request bodies at proxies. The integration has no external audio service and saves no recordings.
+- A speaker session is bound to one login and press. Release, loss of focus, leaving the page or the 12-second UI limit ends capture. The server stops after 0.8 seconds of inactivity or 15 seconds overall. Unsent audio is discarded during teardown.
+- Files inside `/config/www/` can be served without authentication. Put only the two static JavaScript files in the dashboard resource folder. Never place secrets, configuration archives, session files or media there.
+
 ## Reporting a problem
 
 For ordinary bugs, include only your Home Assistant version, integration version, camera model and firmware, playback mode and the failing step. Omit addresses, full logs, session data, access tokens, keys, backups, private dashboard URLs, pictures, audio and videos.

@@ -1,0 +1,11 @@
+type: vertical-stack
+cards:
+  - type: picture-entity
+    entity: camera.camera_3
+    camera_image: camera.camera_3
+    camera_view: live
+    show_state: false
+    show_name: true
+    aspect_ratio: "16:9"
+  - type: custom:elma-push-to-talk
+    entity: camera.camera_3

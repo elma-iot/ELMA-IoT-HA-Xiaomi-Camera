@@ -99,6 +99,7 @@ class Hub:
         model="isa.camera.700sa",
         grant=None,
         idle=8,
+        require_view=False,
     ):
         self.host, self._did, self._service = host, did, service
         self.model = model
@@ -110,6 +111,10 @@ class Hub:
         self._readers = set()
         self._restart = asyncio.Event()
         self._active = None
+        self._stream = None
+        self._command_owner = None
+        self._speaker = None
+        self._viewing = not require_view
         self.generation = self.retries = self.frames = self.audio_packets = 0
         self.last_video = 0.0
         self.last_error = None
@@ -132,6 +137,58 @@ class Hub:
     @property
     def streaming(self):
         return self._active is not None and time.monotonic() - self.last_video < 8
+
+    def set_viewing(self, active: bool):
+        """A still-image subscription alone must never enable HA controls."""
+        self._viewing = active is True
+        if not self._viewing and self._speaker and not self._speaker.cancelling():
+            self._speaker.cancel()
+
+    def control_session(self, *, stop=False):
+        """Return only this open session. A command must never start a new view."""
+        if self._stream is None or (
+            not stop
+            and (
+                self._closed
+                or not self._readers
+                or not self.streaming
+                or not self._viewing
+                or time.monotonic() - self.last_video > 2
+                or self._restart.is_set()
+                or not self.last_video
+            )
+        ):
+            raise MissError("control", "open_live_view")
+        return self._stream
+
+    @asynccontextmanager
+    async def control(self, *, speaker=False):
+        """Exclusive access. Never queue a gesture for later or retry it."""
+        stream = self.control_session()
+        if self._command_owner is not None:
+            raise MissError("control", "busy")
+        self._command_owner = asyncio.current_task()
+        if speaker:
+            self._speaker = self._command_owner
+        try:
+            yield stream
+        finally:
+            self._speaker = self._command_owner = None
+
+    @asynccontextmanager
+    async def _live_session(self, stream):
+        self._stream = stream
+        self.last_video = 0.0
+        try:
+            yield
+        finally:
+            self._stream = None
+            # The speaker task must release the channel before MISS closes.
+            task = self._speaker
+            if task is not None:
+                if not task.cancelling():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
 
     def reconnect(self):
         """Renew this client's session only. Never reboot a device."""
@@ -162,6 +219,8 @@ class Hub:
         finally:
             reader.close()
             self._readers.discard(reader)
+            if not self._readers and self._speaker and not self._speaker.cancelling():
+                self._speaker.cancel()
             if not self._readers and not self._closed and not self._timer:
                 self._timer = asyncio.get_running_loop().call_later(
                     self._idle, self._expire
@@ -170,13 +229,17 @@ class Hub:
     async def _produce(self):
         renew_at = time.monotonic() + RENEW_AFTER
         session = await self._grant()
-        async with open_miss(
-            self.host,
-            session,
-            channel=self.channel,
-            quality=self.quality,
-            audio=self.audio,
-        ) as stream:
+        async with (
+            open_miss(
+                self.host,
+                session,
+                channel=self.channel,
+                quality=self.quality,
+                audio=self.audio,
+                model=self.model,
+            ) as stream,
+            self._live_session(stream),
+        ):
             self.generation += 1
             self.mode = stream.mode
             self.last_video = 0.0

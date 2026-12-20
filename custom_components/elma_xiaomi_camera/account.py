@@ -7,13 +7,14 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .const import MAX_CAMERAS
+from .experiments import permitted
 from .lan import ProbeError, validate_host
 from .models import ACCOUNT_MODELS
 from .storage import StorageError
 from .wire.binding import LocalSelection, _mac, selected_id
 from .wire.cloud import CloudError, Service
 from .wire.consumer import Peer, select_peer
-from .wire.controls import valid_request
+from .wire.controls import AlarmDenied, uses_siren, valid_request
 from .wire.reconcile import _evaluate, _homes, _number, _rows
 from .wire.session import SessionError
 
@@ -191,6 +192,10 @@ def auth_expired(exc) -> bool:
     }
 
 
+class _AlarmPermissionDenied(AlarmDenied, SessionError):
+    """Local permission failure, before a cloud activation is dispatched."""
+
+
 class AccountService:
     """Request a single HA reauthentication flow on explicit session rejection."""
 
@@ -214,6 +219,11 @@ class AccountService:
         }
         self.region = service.region
         self._property_slots = asyncio.Semaphore(3)
+        self._alarm_devices = frozenset(
+            did
+            for did, model in self._controls.items()
+            if permitted(entry, identity(did), model, "siren")
+        )
         self.expired = False
         self._closed = False
 
@@ -221,11 +231,11 @@ class AccountService:
         self._closed = True
         self._service.close()
 
-    async def _request(self, method, *args):
+    async def _request(self, method, *args, **kwargs):
         if self.expired or self._closed:
             raise CloudError("service", "expired")
         try:
-            return await method(*args)
+            return await method(*args, **kwargs)
         except CloudError as exc:
             if not self._closed and not self.expired and auth_expired(exc):
                 self.expired = True
@@ -237,14 +247,42 @@ class AccountService:
             raise SessionError
         return await self._request(self._service.call, url, fields)
 
-    async def miot(self, stage: str, fields: dict) -> list[dict]:
+    async def miot(self, stage: str, fields: dict, *, recall=False) -> list[dict]:
         params = fields.get("params") if type(fields) is dict else None
         if type(params) is not list or not params or type(params[0]) is not dict:
             raise SessionError
         did = params[0].get("did")
         model = self._controls.get(did) if type(did) is str else None
         # Model-specific validation requires every row to address the same DID.
-        if model is None or not valid_request(stage, fields, model=model):
+        if model is None or not valid_request(
+            stage, fields, model=model, allow_favorite=recall is True
+        ):
             raise SessionError
+        alarm = uses_siren(fields)
+        # Revoking opt-in must not block the matching OFF and readback
+        # while HA unloads a previously authorized runtime.
+        if alarm and (
+            did not in self._alarm_devices
+            or (
+                params[0].get("value") is True
+                and not permitted(self._entry, identity(did), model, "siren")
+            )
+        ):
+            raise _AlarmPermissionDenied
+        if recall is True and (
+            stage != "set_properties"
+            or (params[0]["siid"], params[0]["piid"]) != (9, 2)
+            or self._property_slots.locked()
+            or not permitted(self._entry, identity(did), model, "presets")
+        ):
+            raise SessionError
+        # Each alarm has its own lock. Keep the time-sensitive pair out of
+        # the polling queue so neither start nor stop waits behind a refresh.
+        if alarm and stage == "set_properties":
+            return await self._request(self._service.miot, stage, fields)
         async with self._property_slots:
+            if recall is True:
+                return await self._request(
+                    self._service.miot, stage, fields, allow_favorite=True
+                )
             return await self._request(self._service.miot, stage, fields)

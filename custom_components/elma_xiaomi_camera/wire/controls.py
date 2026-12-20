@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -17,6 +18,10 @@ Value = int | bool | str
 
 class PropertyError(Exception):
     """Controlled failure without device IDs, replies or private cloud text."""
+
+
+class AlarmDenied(PropertyError):
+    """Rejected locally before dispatch. No matching alarm stop is due."""
 
 
 class Transport(Protocol):
@@ -101,6 +106,9 @@ PROPERTIES = (
     Property("region_masking_enabled", 17, 1, "switch"),
 )
 _FAVORITES = Property("favorites_format", 9, 1)
+# Kept out of the periodic poll and the generic set_property path. A siren
+# belongs only to an explicitly opted-in, directly owned CW700S.
+_SIREN = Property("audible_alarm", 6, 10, "siren")
 
 
 def _indoor(interval_minimum: int) -> tuple[Property, ...]:
@@ -141,6 +149,7 @@ _BY_ADDRESS = {
     model: {p.address: p for p in properties} for model, properties in _CATALOG.items()
 }
 _BY_ADDRESS[MODEL][_FAVORITES.address] = _FAVORITES
+_BY_ADDRESS[MODEL][_SIREN.address] = _SIREN
 
 
 def _numeric_id(value: object) -> bool:
@@ -161,12 +170,27 @@ def _lookup(model: str, row: object) -> Property | None:
     return _BY_ADDRESS[model].get((row["siid"], row["piid"]))
 
 
-def valid_request(stage: str, fields: object, *, model: str | None = None) -> bool:
+def uses_siren(fields: object) -> bool:
+    """Recognize the audible alarm after wire validation for the account gate."""
+    rows = fields.get("params") if type(fields) is dict else None
+    return type(rows) is list and any(_lookup(MODEL, row) is _SIREN for row in rows)
+
+
+def valid_request(
+    stage: str,
+    fields: object,
+    *,
+    model: str | None = None,
+    allow_favorite: bool = False,
+) -> bool:
     """Check a single model's entire request, including the exact wire types."""
     if model is None:
         # The generic HTTP transport has no inventory. It restricts the wire
         # format to one complete schema. CameraControls pins the selected one.
-        return any(valid_request(stage, fields, model=m) for m in CONTROL_MODELS)
+        return any(
+            valid_request(stage, fields, model=m, allow_favorite=allow_favorite)
+            for m in CONTROL_MODELS
+        )
     if type(model) is not str or model not in CONTROL_MODELS:
         return False
     if type(fields) is not dict or stage not in (_GET, _SET):
@@ -191,10 +215,21 @@ def valid_request(stage: str, fields: object, *, model: str | None = None) -> bo
             return False
         if prop is _FAVORITES and len(rows) != 1:
             return False
+        if prop is _SIREN and len(rows) != 1:
+            return False
         if not _numeric_id(row["did"]) or row["did"] != rows[0]["did"]:
             return False
-        if write and (prop.platform == "read" or not prop.accepts(row["value"])):
-            return False
+        if write:
+            if prop.name == "active_favorite":
+                return (
+                    allow_favorite is True
+                    and model == MODEL
+                    and len(rows) == 1
+                    and type(row["value"]) is int
+                    and 1 <= row["value"] <= 3
+                )
+            if prop.platform == "read" or not prop.accepts(row["value"]):
+                return False
         seen.add(prop.name)
     return True
 
@@ -215,6 +250,9 @@ class CameraControls:
         self._by_name = {p.name: p for p in self.properties}
         self._lock = asyncio.Lock()
         self._verified: dict[str, Value] = {}
+        # A pending stop must never wait behind an unrelated settings refresh.
+        self._siren_lock = asyncio.Lock()
+        self._siren_pending = False
 
     @property
     def properties(self) -> tuple[Property, ...]:
@@ -277,6 +315,98 @@ class CameraControls:
                     raise PropertyError("model_unverified")
             self._verified.update(snapshot)
             return snapshot
+
+    @property
+    def siren_pending(self) -> bool:
+        """True from the first attempt to sound until a confirmed stop."""
+        return self._siren_pending
+
+    async def _alarm_read(self) -> bool:
+        value = (await self._read((_SIREN,))).get(_SIREN.name)
+        if type(value) is not bool:
+            raise PropertyError("alarm_unverified")
+        return value
+
+    async def _alarm_preflight(self) -> bool:
+        if self._model != MODEL:
+            raise PropertyError("unsupported_camera")
+        if (await self._read((self._by_name["model"],))).get("model") != MODEL:
+            raise PropertyError("model_unverified")
+        return await self._alarm_read()
+
+    async def siren_state(self) -> bool:
+        """Check the selected camera model and the optional 6.10 boolean."""
+        async with self._siren_lock:
+            current = await self._alarm_preflight()
+            if not current:
+                self._siren_pending = False
+            return current
+
+    async def _alarm_write(self, value: bool) -> None:
+        fields = {"params": [self._row(_SIREN) | {"value": value}]}
+        rows = await self._request(_SET, fields)
+        if _SIREN not in self._correlate(rows, (_SIREN,)):
+            raise PropertyError("alarm_rejected")
+
+    async def _silence(self) -> None:
+        if self._siren_pending:
+            async with asyncio.timeout(18):
+                await self._alarm_write(False)
+                if await self._alarm_read():
+                    raise PropertyError("alarm_unconfirmed")
+            self._siren_pending = False
+
+    async def silence_siren(self) -> None:
+        """An explicit recovery attempt after an unconfirmed automatic stop."""
+        async with self._siren_lock:
+            await self._silence()
+
+    async def pulse_siren(
+        self, duration: int, stop: asyncio.Event, confirmed: Callable[[], None]
+    ) -> None:
+        """One user-initiated pulse. No queued starts or retries of an ON write."""
+        if (
+            type(duration) is not int
+            or not 1 <= duration <= 5
+            or self._siren_lock.locked()
+            or self._siren_pending
+        ):
+            raise PropertyError("alarm_unavailable")
+        async with self._siren_lock:
+            async with asyncio.timeout(8):
+                if await self._alarm_preflight():
+                    # Do not take ownership of an alarm already sounding.
+                    raise PropertyError("alarm_active")
+            if stop.is_set():
+                return
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + duration
+            self._siren_pending = True
+            try:
+                # Finish the ON request before sending OFF. Cancelling a pending
+                # executor call cannot prevent the worker from delivering ON late.
+                async with asyncio.timeout(15):
+                    await self._alarm_write(True)
+                if stop.is_set() or loop.time() >= deadline:
+                    return
+                async with asyncio.timeout_at(deadline):
+                    if not await self._alarm_read():
+                        raise PropertyError("alarm_unconfirmed")
+                if stop.is_set() or loop.time() >= deadline:
+                    return
+                confirmed()
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        await stop.wait()
+                except TimeoutError:
+                    # Normal expiry of this pulse.
+                    return
+            except AlarmDenied:
+                self._siren_pending = False
+                raise
+            finally:
+                # Delivery may have succeeded even if the response was lost.
+                await self._silence()
 
     async def favorite_shape(self) -> str:
         """One manual format check only. Do not export names, positions or values."""
