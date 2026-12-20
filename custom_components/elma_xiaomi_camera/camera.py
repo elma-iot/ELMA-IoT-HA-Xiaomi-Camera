@@ -14,10 +14,12 @@ from homeassistant.components.camera import (
 )
 from homeassistant.components.stream import Stream, create_stream
 from homeassistant.components.stream.const import ATTR_STREAMS
+from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DEFAULT_FPS, DEFAULT_PLAYBACK, DOMAIN
 from .entity import camera_device
+from .overlay_entities import OverlayEntities
 from .pictures import Pictures
 from .playback import PlaybackError, PrivatePlayback
 from .transport import transport_source
@@ -55,8 +57,9 @@ class PreviewCamera(Camera):
             raise PlaybackError("Invalid camera identity")
         super().__init__()
         self._attr_unique_id = f"{identity}_primary"
-        if getattr(binding, "speaker", None) is not None:
-            self._attr_extra_state_attributes = {"elma_push_to_talk": True}
+        self._binding = binding
+        self._overlay = None
+        self._audio_enabled = False
         self._attr_device_info = (
             camera_device(binding)
             if binding
@@ -72,6 +75,20 @@ class PreviewCamera(Camera):
         self._unloaded = False
 
     @property
+    def extra_state_attributes(self):
+        if self._binding is None or self._unloaded:
+            return None
+        attrs = {
+            "elma_overlay": True,
+            "elma_controls": self._overlay.controls if self._overlay else {},
+        }
+        if self._audio_enabled:
+            attrs["elma_audio"] = True
+        if getattr(self._binding, "speaker", None) is not None:
+            attrs["elma_push_to_talk"] = True
+        return attrs
+
+    @property
     def is_streaming(self):
         return self._viewers > 0 and not self._unloaded
 
@@ -85,10 +102,23 @@ class PreviewCamera(Camera):
 
     async def async_added_to_hass(self):
         await super().async_added_to_hass()
+        if (
+            self._binding is not None
+            and self.registry_entry
+            and self.platform.config_entry
+        ):
+            self._overlay = OverlayEntities(self, self._binding)
         if self._coordinator:
             self.async_on_remove(
                 self._coordinator.async_add_listener(self.async_write_ha_state)
             )
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id):
+        """Core moved the camera in place. Keep the current view and listeners."""
+        super().async_entity_id_changed(old_entity_id)
+        if self._overlay:
+            self._overlay.refresh()
 
     @property
     def available(self):
@@ -165,6 +195,8 @@ class ElmaCamera(PreviewCamera):
     """Optional local HLS. Never expose a raw source to WebRTC providers."""
 
     _attr_supported_features = CameraEntityFeature.STREAM
+    # HLS teardown below must also be skipped on an in-place registry rename.
+    async_entity_id_changed = PreviewCamera.async_entity_id_changed
 
     def __init__(
         self, identity: str, playback: PrivatePlayback, binding=None, fps=DEFAULT_FPS
@@ -175,6 +207,7 @@ class ElmaCamera(PreviewCamera):
         super().__init__(identity, binding, fps)
         self._playback = playback
         if binding is not None:
+            self._audio_enabled = getattr(binding.hub, "audio", False) is True
             self._playback.activity = self._live
         self._lock = asyncio.Lock()
 

@@ -70,8 +70,46 @@
   "options": {
     "step": {
       "init": {
+        "title": "ELMA-IoT Xiaomi Camera",
+        "description": "Choosing Check for updates or Previous versions may contact GitHub for public release information. You can review a version before installing it through HACS.",
+        "menu_options": {
+          "preferences": "Camera preferences",
+          "check_updates": "Check for updates",
+          "previous_versions": "Previous versions",
+          "automatic_updates": "Automatic updates"
+        }
+      },
+      "previous_versions": {
+        "title": "Choose a previous version",
+        "description": "You are running {installed}. Choose an older release verified through GitHub and HACS. You can review the [release notes]({releases}) and confirm the downgrade on the next screen.",
+        "data": {
+          "version": "Previous version"
+        }
+      },
+      "confirm_downgrade": {
+        "title": "Review the downgrade",
+        "description": "HACS will replace {installed} with {latest} for all ELMA-IoT Xiaomi Camera entries. Older versions may lack security fixes or be incompatible with saved settings and dashboards.\n\nMake a full Home Assistant backup and review the [release notes]({releases}) first. No automatic backup is made. After installation, restart Home Assistant manually when it is safe. Leaving the box unchecked cancels the downgrade.",
+        "data": {
+          "confirm": "Install this older version through HACS"
+        }
+      },
+      "automatic_updates": {
+        "title": "Automatic updates",
+        "description": "When enabled, Home Assistant checks HACS daily at 04:00 Home Assistant local time and installs eligible stable releases for all ELMA-IoT Xiaomi Camera entries. This uses HACS information without an extra GitHub release check. The administrator who enables updates must remain active and retain administrator access.\n\nAutomatic updates are off by default. No automatic backup or restart is performed. Maintain a backup and restart Home Assistant manually after an installation when it is safe to interrupt automations. Turn this off before downgrading.",
+        "data": {
+          "enabled": "Automatically install stable releases through HACS"
+        }
+      },
+      "confirm_install": {
+        "title": "Review the update",
+        "description": "You are running {installed}. HACS can install {latest} for all ELMA-IoT Xiaomi Camera entries.\n\nRead the [release notes]({releases}) and make a Home Assistant backup first. After installation, restart Home Assistant manually when it is safe to interrupt automations. Leaving the box unchecked cancels the update.",
+        "data": {
+          "confirm": "Install this version through HACS"
+        }
+      },
+      "preferences": {
         "title": "Camera preferences",
-        "description": "Saving interrupts current streams. Experimental controls are off by default. Direction and distance can vary. Siren activation, zoom and saved positions have not been tested on hardware. A failed connection can prevent a stop. Talk requires HTTPS, administrator access and the optional ELMA microphone card.",
+        "description": "Saving interrupts current streams. Experimental controls are off by default. Direction and distance can vary. Siren activation, zoom and saved positions have not been tested on hardware. A failed connection can prevent a stop. Talk requires HTTPS, administrator access and the ELMA camera card or standalone microphone card.",
         "data": {
           "interval": "Seconds between LAN checks (60–3600)",
           "playback": "Dashboard playback",
@@ -86,6 +124,28 @@
           "experimental_talk": "Experimental Mi 360 2K and C300 push-to-talk"
         }
       }
+    },
+    "abort": {
+      "update_admin_required": "Open the integration options again as a Home Assistant administrator. The same administrator must review and confirm changes.",
+      "downgrade_automatic": "Turn off Automatic updates before installing a previous version.",
+      "downgrade_unavailable": "No eligible previous version could be verified. Refresh the repository in HACS and enable its prerelease switch for alpha or beta versions. Downgrades here require a matching HACS installation. [View GitHub releases]({releases}).",
+      "automatic_enabled": "Automatic updates are enabled for all ELMA-IoT Xiaomi Camera entries. Restart Home Assistant manually after an installation when it is safe.",
+      "automatic_disabled": "Automatic updates are disabled for all ELMA-IoT Xiaomi Camera entries.",
+      "automatic_unchanged": "Automatic update settings are unchanged.",
+      "automatic_changed": "The automatic update setting may have changed. Reopen Automatic updates to review it.",
+      "automatic_failed": "Could not change automatic updates. Confirm that HACS manages this integration and try again.",
+      "update_cancelled": "Update cancelled. Camera settings are unchanged.",
+      "update_current": "You are running {installed}. No newer eligible release was found. [View GitHub releases]({releases}).",
+      "update_unmanaged": "Running version {installed}. Latest release {latest}. HACS is not managing this integration. Review [GitHub releases]({releases}) for a manual update or add the repository to HACS.",
+      "update_unavailable": "Running version {installed}. Latest release {latest}. Check the integration in HACS and review [GitHub releases]({releases}). Automatic installation is unavailable.",
+      "update_blocked": "Running version {installed}. Version {latest} is unavailable for installation here. Review the version and update settings in HACS and check [GitHub releases]({releases}).",
+      "update_busy": "HACS is already installing an update. Check its progress in HACS before trying again.",
+      "update_pending_restart": "An update is waiting for a restart. Restart Home Assistant manually when it is safe to interrupt automations.",
+      "update_prerelease": "You are running {installed}. Version {latest} is a prerelease. Review [GitHub releases]({releases}) and manage prereleases in HACS.",
+      "update_refresh_failed": "Could not verify the latest GitHub release. You can check [GitHub releases]({releases}) or review the integration in HACS.",
+      "update_pending_hacs": "You are running {installed}. GitHub lists {latest}. Refresh the repository in HACS and check again. [View GitHub releases]({releases}).",
+      "update_requested": "HACS accepted the request for {latest}. Confirm installation in HACS, then restart Home Assistant manually when it is safe to interrupt automations.",
+      "update_failed": "Could not confirm installation of {latest}. Check the integration in HACS and [GitHub releases]({releases}) before trying again."
     }
   },
   "entity": {

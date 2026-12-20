@@ -10,7 +10,7 @@ from homeassistant.const import CONF_HOST, CONF_NAME
 from homeassistant.core import callback
 from homeassistant.helpers import selector
 
-from . import account, experiments
+from . import account, auto_update, experiments, updates
 from .const import (
     DEFAULT_AUDIO,
     DEFAULT_FPS,
@@ -354,9 +354,198 @@ class ElmaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class ElmaOptions(config_entries.OptionsFlowWithReload):
-    """Reload just this integration after local playback preferences change."""
+    """Only saving preferences should reload this integration."""
+
+    _review = None
+    _checking = False
+    _previous = None
+    _automatic = None
 
     async def async_step_init(self, user_input=None):
+        # The menu schema also accepts an empty submission. Never save it as options.
+        if not user_input and updates.admin_id():
+            return self.async_show_menu(
+                step_id="init",
+                menu_options=[
+                    "preferences",
+                    "check_updates",
+                    "previous_versions",
+                    "automatic_updates",
+                ],
+            )
+        return await self.async_step_preferences(user_input or None)
+
+    async def async_step_check_updates(self, user_input=None):
+        """Run the public metadata lookup only on explicit administrator selection."""
+        user_id = updates.admin_id()
+        if not user_id:
+            return self.async_abort(reason="update_admin_required")
+        # A second submission must not replace the version under review.
+        if self._checking:
+            return await self.async_step_init()
+        self._checking = True
+        try:
+            info = await updates.check(self.hass)
+        finally:
+            self._checking = False
+        if updates.admin_id() != user_id:
+            return self.async_abort(reason="update_admin_required")
+        if (
+            info.status == "available"
+            and info.can_install is True
+            and info.installed
+            and info.latest
+            and info.entity_id
+        ):
+            self._review = (user_id, info)
+            return await self.async_step_confirm_install()
+        status = info.status
+        if status not in (
+            "current",
+            "unmanaged",
+            "unavailable",
+            "blocked",
+            "busy",
+            "pending_restart",
+            "prerelease",
+            "refresh_failed",
+            "pending_hacs",
+        ):
+            status = "unavailable"
+        return self.async_abort(
+            reason=f"update_{status}", description_placeholders=self._versions(info)
+        )
+
+    @staticmethod
+    def _versions(info):
+        return {
+            "installed": info.installed or "—",
+            "latest": info.latest or "—",
+            "releases": updates.RELEASES_URL,
+        }
+
+    async def async_step_previous_versions(self, user_input=None):
+        """Review a bounded list once and keep the original HACS targets in memory."""
+        user_id = updates.admin_id()
+        if not user_id or self._previous and self._previous[0] != user_id:
+            return self.async_abort(reason="update_admin_required")
+        if auto_update.enabled(self.hass):
+            return self.async_abort(reason="downgrade_automatic")
+        if self._previous is None:
+            if self._checking or user_input is not None:
+                return await self.async_step_init()
+            self._checking = True
+            try:
+                choices = await updates.previous(self.hass)
+            finally:
+                self._checking = False
+            if updates.admin_id() != user_id:
+                return self.async_abort(reason="update_admin_required")
+            if auto_update.enabled(self.hass):
+                return self.async_abort(reason="downgrade_automatic")
+            versions = {
+                info.latest: info
+                for info in choices
+                if info.status == "downgrade"
+                and info.can_install is True
+                and info.installed
+                and info.latest
+                and info.entity_id
+            }
+            if not versions:
+                return self.async_abort(
+                    reason="downgrade_unavailable",
+                    description_placeholders={"releases": updates.RELEASES_URL},
+                )
+            self._previous = (user_id, versions)
+        _, versions = self._previous
+        if user_input is None:
+            return self.async_show_form(
+                step_id="previous_versions",
+                description_placeholders={
+                    "installed": next(iter(versions.values())).installed,
+                    "releases": updates.RELEASES_URL,
+                },
+                data_schema=vol.Schema(
+                    {
+                        vol.Required("version"): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=list(versions),
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                                custom_value=False,
+                            )
+                        )
+                    }
+                ),
+            )
+        self._previous = None
+        version = user_input.get("version")
+        if type(version) is not str or version not in versions:
+            return self.async_abort(reason="update_cancelled")
+        self._review = (user_id, versions[version])
+        return await self.async_step_confirm_downgrade()
+
+    async def async_step_confirm_install(self, user_input=None):
+        return await self._confirm(user_input, "confirm_install", "available")
+
+    async def async_step_confirm_downgrade(self, user_input=None):
+        return await self._confirm(user_input, "confirm_downgrade", "downgrade")
+
+    async def _confirm(self, user_input, step, expected):
+        """Consume a version review once, with the same authenticated administrator."""
+        if not self._review or self._review[0] != updates.admin_id():
+            self._review = None
+            return self.async_abort(reason="update_admin_required")
+        _, info = self._review
+        if info.status != expected:
+            self._review = None
+            return self.async_abort(reason="update_cancelled")
+        if expected == "downgrade" and auto_update.enabled(self.hass):
+            self._review = None
+            return self.async_abort(reason="downgrade_automatic")
+        if user_input is None:
+            return self.async_show_form(
+                step_id=step,
+                description_placeholders=self._versions(info),
+                data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+            )
+        self._review = None
+        if user_input.get("confirm") is not True:
+            return self.async_abort(reason="update_cancelled")
+        installed = await updates.install(self.hass, info)
+        # An abort result ends the options flow without saving settings or reloading.
+        return self.async_abort(
+            reason="update_requested" if installed else "update_failed",
+            description_placeholders=self._versions(info),
+        )
+
+    async def async_step_automatic_updates(self, user_input=None):
+        """A system-wide, explicit opt-in managed outside of camera preferences."""
+        user_id = updates.admin_id()
+        if not user_id or self._automatic and self._automatic[0] != user_id:
+            return self.async_abort(reason="update_admin_required")
+        current = auto_update.enabled(self.hass)
+        if user_input is None:
+            self._automatic = (user_id, current)
+            return self.async_show_form(
+                step_id="automatic_updates",
+                data_schema=vol.Schema(
+                    {vol.Required("enabled", default=current): bool}
+                ),
+            )
+        selected = user_input.get("enabled")
+        review, self._automatic = self._automatic, None
+        if review != (user_id, current) or type(selected) is not bool:
+            return self.async_abort(reason="automatic_changed")
+        if selected == current:
+            return self.async_abort(reason="automatic_unchanged")
+        if not await auto_update.configure(self.hass, user_id, selected):
+            return self.async_abort(reason="automatic_failed")
+        return self.async_abort(
+            reason="automatic_enabled" if selected else "automatic_disabled"
+        )
+
+    async def async_step_preferences(self, user_input=None):
         if user_input is not None:
             return self.async_create_entry(data=user_input)
         entry = self.config_entry
@@ -424,4 +613,6 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
                 fields[option("quality", DEFAULT_QUALITY)] = vol.All(
                     vol.Coerce(int), vol.In(list(VERIFIED_PROFILES))
                 )
-        return self.async_show_form(step_id="init", data_schema=vol.Schema(fields))
+        return self.async_show_form(
+            step_id="preferences", data_schema=vol.Schema(fields)
+        )

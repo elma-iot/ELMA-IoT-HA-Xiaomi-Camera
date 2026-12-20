@@ -1,0 +1,18 @@
+type: custom:elma-camera
+entity: camera.camera_1
+zoom: digital
+drag_direction: grab
+tap_to_expand: true
+alarm_duration: 3
+controls:
+  ptz: true
+  speaker: true
+  microphone: true
+  alarm: true
+  spotlight: true
+  night_vision: true
+  presets: true
+gestures:
+  drag: true
+  wheel: true
+  pinch: true

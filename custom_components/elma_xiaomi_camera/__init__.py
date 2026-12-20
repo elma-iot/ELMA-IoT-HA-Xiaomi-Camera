@@ -12,7 +12,7 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
 )
 
-from . import control_coordinator, enrollment
+from . import auto_update, control_coordinator, enrollment
 from .account import AccountService, identity, restore
 from .const import (
     DEFAULT_AUDIO,
@@ -26,6 +26,7 @@ from .const import (
 from .coordinator import ElmaCoordinator
 from .intercom import setup_talk
 from .models import MODEL_700SA
+from .overlay import async_register_overlay
 from .storage import SessionStore, StorageError
 from .wire.consumer import Peer
 from .wire.hub import Hub
@@ -70,6 +71,12 @@ class AccountData:
         )
         self.service.close()
         await asyncio.gather(*(camera.hub.close() for camera in self.cameras))
+
+
+async def async_setup(hass: HomeAssistant, config) -> bool:
+    """Restore the local schedule once for all accounts."""
+    await auto_update.setup(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -181,6 +188,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if entry.options.get("experimental_talk"):
         setup_talk(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
+    await async_register_overlay(hass, entry)
     return True
 
 
@@ -193,3 +201,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Forget local access only when the account entry is actually removed."""
     if "account" in entry.data and entry.unique_id == entry.data["account"]:
         await SessionStore(hass, entry.unique_id).remove()
+        await auto_update.remove(hass, entry)

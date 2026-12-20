@@ -8,6 +8,7 @@ from homeassistant.components.siren import (
     SirenEntity,
     SirenEntityFeature,
 )
+from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 
 from .entity import camera_device
@@ -184,6 +185,11 @@ class AudibleAlarm(SirenEntity):
         if self._busy:
             self._stop.set()
             await asyncio.shield(self._job)
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id):
+        """Keep the same device-bound timer and stop handle across a rename."""
+        super().async_entity_id_changed(old_entity_id)
 
     async def async_will_remove_from_hass(self):
         await self.async_shutdown()
