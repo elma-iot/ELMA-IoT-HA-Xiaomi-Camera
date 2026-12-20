@@ -22,12 +22,14 @@ const paths = {
   "undo":"M9 4 3 10l6 6M3 10h10q8 0 8 10",
   "hand-back-right-outline":"M7 12V6a1.6 1.6 0 0 1 3.2 0v4-6a1.6 1.6 0 0 1 3.2 0v6-5a1.6 1.6 0 0 1 3.2 0v6-3a1.6 1.6 0 0 1 3.2 0v6q0 8-7 8-4 0-7-5l-3-5q1-3 4 0l.2.3Z",
   "image-remove":"M6 6l12 12M6 18 18 6",
+  "expand":"M9 3H3v6M15 3h6v6M3 15v6h6M21 15v6h-6",
+  "collapse":"M3 9h6V3M21 9h-6V3M9 21v-6H3M15 21v-6h6",
   "minus":"M4 12h16", "plus":"M4 12h16M12 4v16"
 };
 const icon = name => '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths[name] + '"/></svg>';
 const template = `
 <style>
-  :host{display:block;height:100%;overflow:auto;container-type:inline-size;
+  :host{display:block;width:100%;height:100%;min-width:0;overflow:auto;container-type:inline-size;
     background:var(--primary-background-color,#f4f6f8);color:var(--primary-text-color,#18232f);
     font:400 14px/1.5 var(--paper-font-body1_-_font-family,system-ui,sans-serif);
     --paper:var(--card-background-color,#fff);--ink:var(--primary-text-color,#18232f);
@@ -35,6 +37,7 @@ const template = `
     --accent:var(--primary-color,#0675ac);--action:color-mix(in srgb,var(--accent) 75%,var(--ink));
     --tint:color-mix(in srgb,var(--accent) 10%,var(--paper));--ok:var(--success-color,#16794d)}
   :host([dark]){color-scheme:dark;--paper:var(--card-background-color,#1c2228);
+    --ok:color-mix(in srgb,var(--success-color,#35bc82) 72%,white);
     --ink:var(--primary-text-color,#eef3f7);--sub:var(--secondary-text-color,#b8c2cd);
     --line:var(--divider-color,#404953);--accent:var(--primary-color,#55bff2);
     color:var(--ink);background:var(--primary-background-color,#12171c)}
@@ -46,8 +49,9 @@ const template = `
     padding:calc(8px + env(safe-area-inset-top)) max(12px,env(safe-area-inset-right)) 8px max(12px,env(safe-area-inset-left))}
   .spread{justify-content:space-between}.row.end{justify-content:flex-end}
   .lock{margin-left:auto;display:flex;gap:6px;align-items:center;color:var(--sub);font-size:13px}
-  main{max-width:1240px;margin:auto;padding:24px 24px calc(28px + env(safe-area-inset-bottom))}
-  #grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(296px,30%);gap:18px;align-items:start}
+  main{width:100%;padding:16px clamp(14px,1.35cqw,30px) calc(28px + env(safe-area-inset-bottom))}
+  #grid{display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,24cqw,372px);
+    gap:clamp(12px,1.2cqw,24px);align-items:start}
   section,aside,#empty{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:var(--paper)}
   .pad,aside>div{padding:18px}aside>div+div{border-top:1px solid var(--line)}
   .stack{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
@@ -81,17 +85,31 @@ const template = `
   #refresh[aria-busy=true] svg{animation:spin 1s linear infinite}
   @keyframes spin{to{transform:rotate(360deg)}}
   @media(prefers-reduced-motion:reduce){#refresh[aria-busy=true] svg{animation:none}}
-  #editor{scroll-margin-top:76px}#editor .row{gap:8px}
-  #stage{position:relative;aspect-ratio:16/9;background:#121e2a;display:grid;place-items:center;overflow:hidden}
+  #editor{min-width:0;scroll-margin-top:76px}#editor .row{gap:8px}
+  #bar{padding-block:12px}#expand{color:var(--action)}
+  #stage{position:relative;width:100%;min-width:0;aspect-ratio:16/9;max-height:max(300px,calc(100dvh - 305px));
+    background:#101b27;display:grid;place-items:center;overflow:hidden}
   #placeholder{color:#dae6f1;text-align:center;max-width:385px;padding:8px}
   #placeholder svg{display:block;margin:0 auto 8px;width:120px;max-height:10vh}
-  canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair;user-select:none}
+  canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:crosshair;user-select:none;
+    -webkit-user-select:none;-webkit-touch-callout:none}
   canvas[data-pan=true]{cursor:grab}canvas[data-pan=true]:active{cursor:grabbing}
   #tools{background:var(--paper);padding:8px 14px;border-bottom:1px solid var(--line)}
-  #tools button{padding:6px 9px;min-width:40px}#tools .row{gap:4px}
+  #tools button{padding:6px 10px;min-width:42px;min-height:42px}#tools .row{gap:5px}
+  #fit{font-variant-numeric:tabular-nums} #tools #fit{min-width:58px}
+  #detail{grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:16px;row-gap:4px;padding-block:14px}
+  #actions{grid-column:2;grid-row:1/3}#help{grid-column:1;padding-left:38px}
+  #guide small{display:block;margin-top:4px;font-variant-numeric:tabular-nums}
+  #selection[data-warning=true]{color:var(--primary-text-color,inherit);font-weight:600;
+    border-inline-start:3px solid var(--warning-color,#de9c22);padding-inline-start:8px}
+  #guide>div{min-width:0;overflow-wrap:anywhere}
   #guide{display:flex;align-items:start;gap:12px} #guide .step{box-shadow:inset 0 0 0 3px var(--marker);color:#19212a;background:#fff}
   #guide h3{margin-bottom:3px} #saveHint{font-size:13px} #next{margin-top:16px}
-  @container(max-width:870px){
+  @container(max-width:1120px){
+    #grid #detail{grid-template-columns:minmax(0,1fr);row-gap:10px}
+    #grid #actions{grid-area:auto}#grid #help{padding-left:0}
+  }
+  @container(max-width:940px){
     #grid{grid-template-columns:minmax(0,1fr)}
     main{padding:14px 12px calc(26px + env(safe-area-inset-bottom))}
     .pad,aside>div{padding:14px}.camera{margin-bottom:12px}.camera label{display:none}
@@ -101,10 +119,57 @@ const template = `
   }
   @container(max-width:560px){
     .lock,.wide{display:none}h1{font-size:17px}h2{font-size:16px}
-    #status{flex-basis:100%}#title{width:100%}.source{flex:1;padding-inline:6px}
-    #stage{aspect-ratio:4/3}#tools .row{gap:3px}#tools button{min-width:37px;padding-inline:6px}
-    #tools{gap:3px}#editor .pad{padding:12px}.pad .row.end button{flex:1}
+    #status{flex-basis:100%}#grid #title{flex:1 0 52%}.source{flex:1 1 44%;padding-inline:6px}
+    #grid #expand{order:-1}#grid #title{order:-2}
+    #stage{aspect-ratio:4/3}#tools .row{gap:3px}#tools button{min-width:40px;padding-inline:6px}
+    #editor #tools{gap:3px}#editor .pad{padding:12px}.pad .row.end button{flex:1}
     #placeholder{font-size:13px} #editor{scroll-margin-top:calc(70px + env(safe-area-inset-top))}
+  }
+  @container(max-width:370px){
+    main{padding-inline:6px}#tools #fit{min-width:46px}
+    #editor #tools{padding-inline:4px}.source{font-size:13px;padding-inline:3px;gap:4px}
+  }
+  #focus{position:fixed;inset:0;width:100%;height:100vh;height:100dvh;max-width:none;max-height:none;
+    margin:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    border:none;overflow:hidden;overscroll-behavior:contain;color:var(--ink);background:var(--paper)}
+  #focus::backdrop{background:#101b27}
+  #focus #editor{display:grid;width:100%;height:100%;min-height:0;border:0;border-radius:0;
+    grid-template-areas:"title tools exit" "stage stage stage" "detail detail detail";
+    grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+  #focus #bar{display:contents}#focus .source,#focus #help,#focus #clear{display:none}
+  #focus #title{grid-area:title;align-self:center;padding-left:16px;overflow-wrap:anywhere}
+  #focus #expand{grid-area:exit;align-self:center;justify-self:end;margin:6px 12px 6px 0;min-height:44px}
+  #focus #stage{grid-area:stage;aspect-ratio:auto;min-width:0;min-height:0;max-height:none}
+  #focus #tools{grid-area:tools;border:0;gap:20px;padding:6px;justify-content:center}
+  #focus #tools button{min-height:44px;min-width:44px}
+  #focus #detail{grid-area:detail;max-height:32dvh;overflow:auto;align-items:center;padding:12px 18px}
+  #focus #notice{grid-column:1;grid-row:2;padding:5px 9px;margin:0;font-size:13px}
+  #focus #guide{grid-column:1;grid-row:1}
+  #focus #actions{align-self:center}
+  @media(max-width:860px){
+    #focus .wide{display:none}
+    #focus #editor{grid-template-areas:"title exit" "stage stage" "tools tools" "detail detail";
+      grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr) auto auto}
+    #focus #tools{justify-content:space-between;padding:6px 12px;gap:6px;border-bottom:1px solid var(--line)}
+    #focus #detail{max-height:39dvh;grid-template-columns:minmax(0,1fr);padding:10px 12px;gap:8px}
+    #focus #actions{grid-column:1;grid-row:3}#focus #actions button{flex:1;min-height:44px}
+    #focus #guide{gap:9px}
+  }
+  @media(max-height:520px) and (orientation:landscape){
+    #focus #editor{grid-template-areas:"stage exit" "stage tools" "stage detail";
+      grid-template-columns:minmax(0,1fr) clamp(184px,26vw,240px);grid-template-rows:auto auto minmax(0,1fr)}
+    #focus #title,#focus .wide,#focus #number{display:none}
+    #focus #expand{justify-self:stretch;margin:6px 8px}
+    #focus #tools{display:grid;justify-content:center;gap:4px;padding:0 4px 6px}
+    #focus #tools .row{justify-content:center}
+    #focus #detail{max-height:none;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto auto;
+      padding:4px 8px 6px;gap:4px;font-size:13px;line-height:1.35}
+    #focus #guide{height:100%;overflow:auto}
+    #focus #task{font-size:14px}
+    #focus #notice{overflow:auto;max-height:20dvh}
+    #focus #actions{grid-area:3/1;gap:4px}
+    #focus #actions button{flex:1;padding:4px;min-height:42px;font-size:13px}
+    #focus #check:disabled{display:none}
   }
 </style>
 <header>
@@ -132,11 +197,12 @@ const template = `
   <div id="empty"><h2>Calibrate a fixed driveway view</h2>
     <p>Choose a CW700S to mark one lane and enroll vehicles. Images are processed by your Home Assistant. Monitoring stays off during setup.</p></div>
   <div id="grid" hidden>
-    <section id="editor">
-      <div class="row pad"><h2 id="title" style="margin-right:auto"></h2>
-        <button id="capture" class="source">${icon("camera-outline")}Capture still</button>
+    <section id="editor" aria-labelledby="title">
+      <div id="bar" class="row pad"><h2 id="title" style="margin-right:auto"></h2>
+        <button id="capture" class="source">${icon("camera-outline")}<span id="captureLabel" aria-live="polite">Capture still</span></button>
         <button id="choose" class="source">${icon("image-outline")}Choose image</button>
         <input id="file" type="file" accept="image/jpeg,image/png" hidden>
+        <button id="expand" aria-haspopup="dialog" aria-expanded="false" hidden>${icon("expand")}Expand</button>
       </div>
       <div id="stage">
         <div id="placeholder">
@@ -149,9 +215,9 @@ const template = `
           </svg>
           <div id="prompt"></div>
         </div>
-        <canvas id="image" aria-label="Drag on the image to draw a rectangle" hidden></canvas>
+        <canvas id="image" aria-label="Drag to draw a rectangle. Adjust its corners to resize." aria-describedby="task hint" hidden></canvas>
       </div>
-      <div class="row spread" id="tools" hidden>
+      <div class="row spread" id="tools" role="group" aria-label="Drawing controls" hidden>
         <div class="row">
           <button id="undo" title="Undo rectangle" aria-label="Undo rectangle">${icon("undo")}<span class="wide">Undo</span></button>
           <button id="pan" title="Move image" aria-label="Move image" aria-pressed="false">${icon("hand-back-right-outline")}<span class="wide">Move</span></button>
@@ -163,12 +229,12 @@ const template = `
           <button id="plus" aria-label="Zoom in">${icon("plus")}</button>
         </div>
       </div>
-      <div class="pad stack">
+      <div id="detail" class="pad stack">
         <div id="guide"><span id="number" class="step"></span>
-          <div><h3 id="task"></h3><p id="hint"></p></div>
+          <div><h3 id="task"></h3><p id="hint"></p><small id="selection" hidden></small></div>
         </div>
-        <small id="help" hidden>Drag to mark. Pinch or use ± for detail. Move with two fingers or the hand tool.</small>
-        <div class="row end">
+        <small id="help" hidden>Drag to mark. Adjust the last rectangle by its corners. Pinch or use ± to zoom. Pan with two fingers or Move.</small>
+        <div class="row end" id="actions">
           <button id="check" title="Compare this still with the current draft">Test match</button>
           <button id="use" class="primary">Use lane</button>
         </div>
@@ -201,7 +267,8 @@ const template = `
     <p>${directions}. Choose this camera, the arriving side and vehicle aliases, then confirm background monitoring.</p>
     <a href="${SETTINGS}">Open integration ${icon("arrow-right")}</a>
   </section>
-</main>`;
+</main>
+<dialog id="focus" aria-label="Drawing area" aria-describedby="task hint"></dialog>`;
 
 function allowed(ha) {
   if (!ha?.user?.is_admin || ha.connected === false || !ha.callApi) return false;
@@ -256,6 +323,7 @@ class ElmaArrivals extends HTMLElement {
   #pan = false;
   #mode = "lane";
   #busy = false;
+  #capturing = false;
   #dirty = false;
   #active = false;
   #lastCall = Promise.resolve();
@@ -266,15 +334,21 @@ class ElmaArrivals extends HTMLElement {
   #selected;
   #path;
   #resize;
+  #drawingSize;
+  #fitScale = 0;
   #$ = id => this.shadowRoot.getElementById(id);
   constructor() {
     super();
     this.attachShadow({mode:"open"}).innerHTML = template;
     const $ = this.#$;
     for (const id of ["refresh","prepare","reopen","capture","check","save","remove","delete","use","lane","front","rear",
-      "choose","undo","pan","clear","minus","plus","fit","discard"]) {
+      "choose","undo","pan","clear","minus","plus","fit","discard","expand"]) {
       $(id).onclick = () => this.#click(id);
     }
+    $("focus").oncancel = event => {
+      event.preventDefault();
+      this.#drawingMode(false);
+    };
     $("camera").onchange = () => this.#select($("camera").value);
     $("vehicle").onchange = () => this.#edit("front");
     $("file").onchange = () => {
@@ -294,7 +368,12 @@ class ElmaArrivals extends HTMLElement {
       e.preventDefault();
       this.#scale(this.#zoom * (e.deltaY < 0 ? 1.25 : .8),this.#point(e));
     };
-    this.#resize = new ResizeObserver(()=>this.#paint());
+    this.#resize = new ResizeObserver(()=>{
+      const size = image.getBoundingClientRect();
+      if (this.#drawingSize && (Math.abs(size.width-this.#drawingSize.width)>1 ||
+          Math.abs(size.height-this.#drawingSize.height)>1)) this.#cancel();
+      else this.#paint();
+    });
     for (const link of this.shadowRoot.querySelectorAll("a")) {
       link.onclick = e => {
         if (!this.#discard()) e.preventDefault();
@@ -365,7 +444,7 @@ class ElmaArrivals extends HTMLElement {
     const ha = this.#ha, id = this.#draft?.draft;
     if (id) this.#lastCall = this.#lastCall.then(()=>release(ha,id));
     this.#draft = this.#selected = undefined;
-    this.#dirty = this.#busy = false;
+    this.#capturing = this.#dirty = this.#busy = false;
     this.#mode = "lane";
     this.#$("file").value = "";
     this.#$("vehicle").replaceChildren();
@@ -373,6 +452,7 @@ class ElmaArrivals extends HTMLElement {
   }
   #wipe() {
     clearTimeout(this.#expiry);
+    this.#fitScale = 0;
     this.#raw?.close();
     this.#raw = this.#shot = undefined;
     this.#boxes = [];
@@ -412,8 +492,32 @@ class ElmaArrivals extends HTMLElement {
     this.#wipe();
     this.#$("editor").scrollIntoView({block:"nearest"});
   }
+  #drawingMode(expanded) {
+    const $ = this.#$, modal = $("focus"), editor = $("editor"), button = $("expand");
+    if ((editor.parentElement === modal) === expanded) return;
+    this.#cancel();
+    // Reuse the same controls, status region and drawing surface. A native
+    // modal keeps focus inside the editor and can cover HA's sidebar too.
+    if (expanded) {
+      modal.append(editor);
+      $("detail").prepend($("notice"));
+      modal.showModal();
+    } else {
+      if (modal.open) modal.close();
+      $("grid").prepend(editor);
+      $("empty").before($("notice"));
+    }
+    button.setAttribute("aria-expanded",String(expanded));
+    button.title = expanded ? "Exit focus (Esc)" : "Expand drawing area";
+    button.innerHTML = expanded ? icon("collapse") + "Exit focus" : icon("expand") + "Expand";
+    if (this.isConnected && !document.hidden && this.#shot && !this.#selected?.monitoring) {
+      button.focus({preventScroll:true});
+    }
+    this.#paint();
+  }
   #click(id) {
     const $ = this.#$;
+    if (id === "expand" && $("focus").open) return this.#drawingMode(false);
     if (!this.#active || this.#busy || !allowed(this.#ha) || $(id).disabled) return;
     if (id === "refresh") {
       if (this.#selected) this.#poll(true);
@@ -426,6 +530,7 @@ class ElmaArrivals extends HTMLElement {
     if (!this.#draft) return;
     const vehicle = $("vehicle").value;
     switch(id) {
+      case "expand": if (this.#shot && !this.#selected.monitoring) this.#drawingMode(true); return;
       case "prepare": {
         if (!this.#canPrepare()) return;
         const question = "Set fixed view for " + this.#selected.name + "?\n\n" +
@@ -555,7 +660,8 @@ class ElmaArrivals extends HTMLElement {
     const current = () => this.#active && this.isConnected && epoch === this.#epoch && allowed(this.#ha);
     const body = {action,...extra};
     if (this.#draft) body.draft = this.#draft.draft;
-    if (action === "upload" || action === "capture") this.#wipe();
+    if (action === "upload") this.#wipe();
+    this.#capturing = action === "capture";
     this.#busy = true;
     this.#message("");
     this.#render();
@@ -565,7 +671,7 @@ class ElmaArrivals extends HTMLElement {
         if (!current() || document.hidden) return;
       }
       await this.#lastCall;
-      if (!current()) return;
+      if (!current() || (this.#capturing && document.hidden)) return;
       const call = Promise.resolve(ha.callApi("POST",API,body));
       this.#lastCall = call.then(result=>{
         if (!current() && action === "open") return release(ha,result?.draft);
@@ -590,6 +696,8 @@ class ElmaArrivals extends HTMLElement {
           ...this.#cameras.map(cam=>new Option(cam.name,cam.id)));
         if (!this.#cameras.length) this.#message("No eligible CW700S cameras found in this integration.");
       } else if (action === "capture" || action === "upload") {
+        // The server replaced the previous still only once a new one was ready.
+        if (this.#capturing) this.#wipe();
         if (document.hidden) return;
         if (!result.shot || typeof result.image !== "string" || result.image.length > 2400000) throw Error();
         const bytes = Uint8Array.from(atob(result.image),c=>c.charCodeAt(0));
@@ -633,8 +741,28 @@ class ElmaArrivals extends HTMLElement {
       if (current() && !this.#denied(error)) this.#message(file ? "Unable to use this image. Choose a smaller JPEG or PNG." :
         "Unable to complete that step. Check your connection or refresh the camera list.",true);
     } finally {
-      if (current()) { this.#busy = false; this.#render(); this.#paint(); this.#poll(); }
+      if (current()) { this.#capturing = this.#busy = false; this.#render(); this.#paint(); this.#poll(); }
     }
+  }
+
+  #sizeHint() {
+    const label = this.#$("selection");
+    const box = this.#drag?.box ?? this.#boxes.at(-1);
+    label.hidden = !this.#raw || !box;
+    if (label.hidden) { label.textContent = ""; return; }
+    // Match the outward rounding of the source rectangle in plate_vision.
+    const [left,top,right,bottom] = box;
+    const {width,height} = this.#raw;
+    const w = Math.ceil(right*width) - Math.floor(left*width);
+    const h = Math.ceil(bottom*height) - Math.floor(top*height);
+    const plate = this.#mode !== "lane";
+    const small = plate && (w < 96 || h < 20);
+    const large = plate && (w > 844 || h > 390);
+    label.dataset.warning = String(small || large);
+    const advice = small ? " · Too small. The plate itself needs 96 × 20 px. Try a closer photo." :
+      large ? " · Too large. Mark just the plate or use a wider view." :
+      plate ? " · Keep the box tight around the plate." : "";
+    label.textContent = w + " × " + h + " source px" + advice;
   }
 
   #render() {
@@ -643,6 +771,9 @@ class ElmaArrivals extends HTMLElement {
     $("camera").disabled = !this.#active || busy || !this.#cameras.length;
     this.#renderReadiness();
     $("grid").hidden = !draft || cam?.monitoring;
+    if (!this.#shot || $("grid").hidden) this.#drawingMode(false);
+    $("expand").hidden = !this.#shot;
+    $("expand").disabled = busy && !$("focus").open;
     $("empty").hidden = !!draft || !!cam || !this.#active;
     $("next").hidden = !(cam?.monitoring || (draft?.saved && !this.#dirty));
     $("next").querySelector("h2").textContent = cam?.monitoring ? "Manage monitoring" : "Enable monitoring in the integration";
@@ -662,7 +793,9 @@ class ElmaArrivals extends HTMLElement {
     const count = n + (done ? 0 : 1);
     const vehicle = "Vehicle " + alias.slice(8);
     $("title").textContent = lane ? "Lane setup" : vehicle + " · " + this.#mode;
-    $("prompt").textContent = lane ? "Use a full, uncropped view of the approach lane." :
+    $("captureLabel").textContent = this.#capturing ? "Capturing…" : "Capture still";
+    $("prompt").textContent = this.#capturing ? "Waiting for a fresh frame. Temporary failures retry automatically." :
+      lane ? "Use a full, uncropped view of the approach lane." :
       "Use a clear " + this.#mode + " view with the plate and surrounding bodywork visible.";
     $("placeholder").hidden = photo;
     $("image").hidden = $("tools").hidden = $("help").hidden = !photo;
@@ -672,6 +805,7 @@ class ElmaArrivals extends HTMLElement {
       lane ? STEPS[n] : ["Mark the " + this.#mode + " plate","Draw tightly around the whole bright plate, at least 96 pixels wide. Keep the bumper visible in the photo."];
     $("task").textContent = (!done && lane ? count + " of 4 · " : "") + step[0];
     $("hint").textContent = step[1];
+    this.#sizeHint();
     $("vehicle").replaceChildren(...SLOTS.map(v=>{
       const refs = draft.vehicles[v] ?? [];
       return new Option(v + (refs.length === 2 ? " · Complete" : refs.length ? " · 1 of 2" : ""),v);
@@ -705,7 +839,15 @@ class ElmaArrivals extends HTMLElement {
 
   #view() {
     const {width:w,height:h} = this.#$("image").getBoundingClientRect();
-    const scale = Math.min(w / this.#raw.width,h / this.#raw.height) * this.#zoom;
+    const fit = Math.min(w / this.#raw.width,h / this.#raw.height);
+    if (!fit) return {w:0,h:0};
+    if (this.#fitScale && this.#fitScale !== fit) {
+      // Keep the same source pixel centered across rotation and focus changes.
+      this.#left *= fit / this.#fitScale;
+      this.#top *= fit / this.#fitScale;
+    }
+    this.#fitScale = fit;
+    const scale = fit * this.#zoom;
     const width = this.#raw.width * scale, height = this.#raw.height * scale;
     const dx = Math.max(0,(width-w)/2), dy = Math.max(0,(height-h)/2);
     this.#left = Math.min(dx,Math.max(-dx,this.#left));
@@ -714,16 +856,19 @@ class ElmaArrivals extends HTMLElement {
   }
   #paint() {
     if (!this.#raw) return;
+    this.#sizeHint();
     const {w,h,width,height,x,y} = this.#view();
     if (!w || !h) return;
-    const c = this.#$("image"), dpr = Math.min(2,devicePixelRatio);
-    c.width = Math.round(w*dpr);
-    c.height = Math.round(h*dpr);
+    const c = this.#$("image"), dpr = Math.min(3,devicePixelRatio,Math.sqrt(15000000/(w*h)));
+    const dw = Math.round(w*dpr), dh = Math.round(h*dpr);
+    if (c.width !== dw) c.width = dw;
+    if (c.height !== dh) c.height = dh;
     const ctx = c.getContext("2d");
-    ctx.scale(dpr,dpr);
+    ctx.setTransform(dw/w,0,0,dh/h,0,0);
+    ctx.clearRect(0,0,w,h);
     ctx.drawImage(this.#raw,x,y,width,height);
     const boxes = [...this.#boxes];
-    if (this.#drag?.box) boxes.push(this.#drag.box);
+    if (this.#drag?.box) boxes[boxes.length-(this.#drag.edit ? 1 : 0)] = this.#drag.box;
     boxes.forEach(([a,b,r,s],i)=>{
       const l = x+a*width, t = y+b*height, bw = (r-a)*width, bh = (s-b)*height;
       ctx.lineWidth = 4;
@@ -733,10 +878,23 @@ class ElmaArrivals extends HTMLElement {
       ctx.strokeStyle = ctx.fillStyle = COLORS[i];
       ctx.strokeRect(l,t,bw,bh);
       if (this.#mode === "lane") {
-        ctx.fillRect(l,t,21,21);
-        ctx.font = "bold 13px system-ui";
+        ctx.font = "600 13px system-ui";
+        const full = (i+1)+" · "+STEPS[i][0];
+        const title = ctx.measureText(full).width+28 < bw ? full : String(i+1);
+        const left = Math.round(l+7), top = Math.round(t+7);
+        ctx.fillRect(left,top,Math.ceil(ctx.measureText(title).width)+12,22);
         ctx.fillStyle = "#121e2a";
-        ctx.fillText(String(i+1),l+6,t+15);
+        ctx.fillText(title,left+6,top+16);
+      }
+      if (i === boxes.length-1 && !this.#pan) {
+        ctx.strokeStyle = "#0a1825";
+        ctx.fillStyle = COLORS[i];
+        for (const cx of [l,l+bw]) for (const cy of [t,t+bh]) {
+          ctx.beginPath();
+          ctx.arc(cx,cy,5,0,Math.PI*2);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
     });
   }
@@ -760,9 +918,25 @@ class ElmaArrivals extends HTMLElement {
     this.#render();
   }
   #cancel() {
+    this.#$("detail").style.removeProperty("height");
+    this.#drawingSize = undefined;
     this.#touches.clear();
     this.#drag = undefined;
     this.#paint();
+  }
+  #corner(point,touch) {
+    const last = this.#boxes.at(-1);
+    if (!last || this.#pan) return;
+    const {width,height,x,y} = this.#view();
+    let best = touch ? 17 : 10, opposite;
+    for (const i of [0,2]) for (const j of [1,3]) {
+      const gap = Math.hypot(x+last[i]*width-point[0],y+last[j]*height-point[1]);
+      if (gap < best) {
+        best = gap;
+        opposite = [last[2-i],last[4-j]];
+      }
+    }
+    return opposite;
   }
   #down(e) {
     if (!this.#raw || this.#busy || e.button !== 0) return;
@@ -771,8 +945,14 @@ class ElmaArrivals extends HTMLElement {
     const point = this.#point(e);
     this.#touches.set(e.pointerId,point);
     if (this.#touches.size > 1) { this.#drag = undefined; this.#paint(); return; }
+    // Keep feedback from moving the canvas under an active pointer.
+    const detail = this.#$("detail");
+    if (this.#$("focus").open) detail.style.height = detail.offsetHeight+"px";
+    this.#drawingSize = e.currentTarget.getBoundingClientRect();
     const origin = this.#normalized(point);
+    const opposite = this.#corner(point,e.pointerType !== "mouse");
     if (this.#pan) this.#drag = {move:true};
+    else if (opposite) this.#drag = {origin:opposite, edit:true};
     else if (origin.every(v=>0 <= v && v <= 1) && this.#boxes.length < (this.#mode === "lane" ? 4 : 1)) {
       this.#drag = {origin};
     }
@@ -803,12 +983,14 @@ class ElmaArrivals extends HTMLElement {
     this.#touches.delete(e.pointerId);
     const box = this.#drag?.box;
     if (box && box[2]>box[0] && box[3]>box[1]) {
-      this.#boxes.push(box);
+      if (this.#drag.edit) this.#boxes[this.#boxes.length-1] = box;
+      else this.#boxes.push(box);
       this.#message("");
     }
     this.#drag = undefined;
-    this.#paint();
+    if (!this.#touches.size) this.#cancel();
     this.#render();
+    this.#paint();
   }
 }
 

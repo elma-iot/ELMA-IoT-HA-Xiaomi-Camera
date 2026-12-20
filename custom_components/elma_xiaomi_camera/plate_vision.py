@@ -16,6 +16,8 @@ import numpy as np
 
 _MIN_WIDTH = 96
 _MAX_WIDTH = 768
+_MIN_BRIGHT = 144
+_MIN_CONTRAST = 78
 _GLYPH_DIM = 80
 _BODY_DIM = 192
 _VERSION = 1
@@ -25,6 +27,35 @@ _INVALID = "Invalid plate descriptor"
 _ENROLL = (
     "Use a bright, tightly marked seven-character plate with visible vehicle detail"
 )
+_HINTS = {
+    "small": "The bright plate itself needs at least 96 × 20 px. Use a closer, sharper photo.",
+    "interior": "The area inside the dark frame needs at least 96 × 20 px. Use a closer photo.",
+    "large": "Draw around the plate alone. If the plate is wider than 768 px, use a wider shot.",
+    "dark": "The marked area is too dark. Try a brighter photo with the plate evenly lit.",
+    "contrast": "Too little contrast between light and dark areas. Use a sharper photo without glare.",
+    "edges": "Could not locate both long edges of the plate. Mark all four corners in a straighter view.",
+    "loose": "The plate does not fill the box. Draw tightly around the bright plate, leaving the bumper outside the box.",
+    "crowded": "Too many possible plate edges. Redraw the box around one plate, excluding the frame and grille.",
+    "characters": "Could not separate seven characters in one row. Use a sharper, straight-on view with all characters visible.",
+    "margin": "The plate is too close to the photo edge. Use a wider photo with space around the bumper and lights. Keep the box tight.",
+    "body": "Too little detail around the plate. Use an evenly lit photo showing the bumper, grille or lights.",
+    "similar": "The two vehicle views look too similar. Use one front photo and one rear photo showing the surrounding bodywork.",
+    "different": "The front and rear plate patterns do not match. Check the vehicle and retake the less clear view.",
+    "duplicate": "This plate pattern also matches another vehicle slot. Check for a duplicate or use clearer references.",
+}
+
+
+class ReferenceIssue(ValueError):
+    """Panel-safe hints contain only fixed wording and source-pixel dimensions."""
+
+    def __init__(self, reason, size=None):
+        self.reason, self.size = reason, size
+        self.hint = _HINTS[reason]
+        if size is not None and all(type(v) is int and 0 <= v <= 4096 for v in size):
+            width, height = size
+            label = "Plate interior" if reason == "interior" else "Selection"
+            self.hint = f"{label} is {width} × {height} px. {self.hint}"
+        super().__init__(self.hint)
 
 
 def _rect(gray, box):
@@ -111,7 +142,7 @@ def _candidates(gray, area):
             plate = roi[np.arange(y1, y2)[:, None] + delta, np.arange(x1, x2)]
             boxes.append((box, plate))
             if len(boxes) > 16:
-                raise ValueError(_ENROLL)
+                raise ReferenceIssue("crowded")
     return boxes
 
 
@@ -132,7 +163,7 @@ def _edges(sample, step, slope):
         lengths = (stop - start) * step
         index = np.flatnonzero((lengths >= _MIN_WIDTH) & (lengths <= _MAX_WIDTH))
         if index.size > 10_000:
-            raise ValueError(_ENROLL)
+            raise ReferenceIssue("crowded")
         y, x = np.divmod(start[index], white.shape[1] + 1)
         width = stop[index] - start[index]
         # Verify dark surroundings above and below, separate from the ink.
@@ -145,7 +176,7 @@ def _edges(sample, step, slope):
         heads = np.flatnonzero((above <= 6) | (y == 0))
         tails = np.flatnonzero((below <= 6) | (y == len(white) - 1))
         if len(heads) > 300 or len(tails) > 300:
-            raise ValueError(_ENROLL)
+            raise ReferenceIssue("crowded")
         if not len(heads) or not len(tails):
             continue
         h = y[tails] - y[heads, None] + 1
@@ -158,7 +189,7 @@ def _edges(sample, step, slope):
             & (np.abs(width[heads, None] - width[tails]) * step <= w * 0.04)
         )
         if np.count_nonzero(hit) > 48:
-            raise ValueError(_ENROLL)
+            raise ReferenceIssue("crowded")
         for i, j in zip(*np.nonzero(hit), strict=True):
             a, b = heads[i], tails[j]
             x1 = int(x[a] + x[b]) * step // 2
@@ -218,10 +249,12 @@ def _glyphs(plate):
     ]
     h, w = plate.shape
     if w < _MIN_WIDTH or h < 20:
-        raise ValueError(_ENROLL)
+        raise ReferenceIssue("interior", (w, h))
     dark, bright = np.percentile(plate, (4, 85))
-    if bright < 144 or bright - dark < 78:
-        raise ValueError(_ENROLL)
+    if bright < _MIN_BRIGHT:
+        raise ReferenceIssue("dark")
+    if bright - dark < _MIN_CONTRAST:
+        raise ReferenceIssue("contrast")
     ink = np.clip(
         (float(bright) - plate.astype(np.float32)) / float(bright - dark), 0, 1
     )
@@ -279,7 +312,7 @@ def _vehicle(gray, box):
     left, right = x1 - round(0.80 * w), x2 + round(0.80 * w)
     t, b = y1 - round(0.55 * w), y2 + round(0.30 * w)
     if left < 0 or t < 0 or right > gray.shape[1] or b > gray.shape[0]:
-        raise ValueError(_ENROLL)
+        raise ReferenceIssue("margin")
     view = gray[t:b, left:right]
     # Pool surrounding appearance to fixed cells. The middle band excludes
     # the complete plate and frame so a familiar plate alone cannot pass.
@@ -292,13 +325,13 @@ def _vehicle(gray, box):
     outside[8:18, 14:38] = False
     values = pooled[outside]
     if values.std() < 14:
-        raise ValueError(_ENROLL)
+        raise ReferenceIssue("body")
     pooled = np.clip((pooled - values.mean()) / values.std(), -2, 2)
     pooled[~outside] = 0
     horizontal = np.diff(pooled, axis=1)
     vertical = np.diff(pooled, axis=0)
     if np.mean(np.abs(horizontal)) + np.mean(np.abs(vertical)) < 0.10:
-        raise ValueError(_ENROLL)
+        raise ReferenceIssue("body")
     vector = np.concatenate((pooled[outside], horizontal.ravel(), vertical.ravel()))
     return _encode(vector[None, :], _BODY_DIM)[0]
 
@@ -343,9 +376,24 @@ def enroll(gray, box):
     area = _rect(gray, box)
     x1, y1, x2, y2 = area
     w, h = x2 - x1, y2 - y1
-    if not _MIN_WIDTH <= w <= _MAX_WIDTH * 1.1 or not 20 <= h <= 390:
-        raise ValueError(_ENROLL)
-    for candidate, plate in _candidates(gray, area):
+    if w < _MIN_WIDTH or h < 20:
+        raise ReferenceIssue("small", (w, h))
+    if w > _MAX_WIDTH * 1.1 or h > 390:
+        raise ReferenceIssue("large", (w, h))
+    candidates = _candidates(gray, area)
+    if not candidates:
+        # Explain lighting only when no subregion could pass the existing
+        # brightness or contrast test. Never infer the cause from a missed edge.
+        marked = gray[y1:y2, x1:x2]
+        if marked.max() < _MIN_BRIGHT:
+            raise ReferenceIssue("dark")
+        if np.ptp(marked) < _MIN_CONTRAST:
+            raise ReferenceIssue("contrast")
+        raise ReferenceIssue("edges")
+    # A later candidate can still succeed. Keep only a reason and dimensions,
+    # never an exception traceback retaining an image or intermediate crop.
+    failure = ("loose", None)
+    for candidate, plate in candidates:
         if (
             candidate[2] - candidate[0] < 0.88 * w
             or candidate[3] - candidate[1] < 0.74 * h
@@ -354,7 +402,13 @@ def enroll(gray, box):
         try:
             glyphs, widths = _glyphs(plate)
             body = _vehicle(gray, candidate)
+        except ReferenceIssue as exc:
+            if failure[0] == "loose" or exc.reason in ("margin", "body"):
+                failure = (exc.reason, exc.size)
+            continue
         except ValueError:
+            if failure[0] == "loose":
+                failure = ("characters", None)
             continue
         return {
             "v": _VERSION,
@@ -362,7 +416,7 @@ def enroll(gray, box):
             "w": widths.tolist(),
             "c": body.tobytes().hex(),
         }
-    raise ValueError(_ENROLL)
+    raise ReferenceIssue(*failure)
 
 
 def _cosine(a, b):
@@ -393,7 +447,7 @@ def _references(references):
             raise ValueError(_INVALID)
         front, rear = _decode(sides["front"]), _decode(sides["rear"])
         if _cosine(front[2], rear[2]) > 0.90:
-            raise ValueError(_INVALID)
+            raise ReferenceIssue("similar")
         decoded.extend((front, rear))
     glyphs, widths, bodies = (np.stack(v) for v in zip(*decoded, strict=True))
     glyphs = glyphs.astype(np.float32)
@@ -402,8 +456,11 @@ def _references(references):
     scores = np.einsum("ijk,ljk->ilj", glyphs, glyphs)
     grouped = _same_plate(scores, widths[:, None] - widths[None, :])
     groups = np.arange(len(decoded)) // 2
-    if not np.array_equal(grouped, groups[:, None] == groups[None, :]):
-        raise ValueError(_INVALID)
+    same_vehicle = groups[:, None] == groups[None, :]
+    if not np.array_equal(grouped, same_vehicle):
+        if np.any(grouped & ~same_vehicle):
+            raise ReferenceIssue("duplicate")
+        raise ReferenceIssue("different")
     return tuple(references), glyphs, widths, bodies
 
 

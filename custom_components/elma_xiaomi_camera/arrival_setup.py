@@ -170,10 +170,12 @@ def _analyze(action, body, gray, lane, vehicles):
         slot = body["vehicle"]
         try:
             descriptor = plate_vision.enroll(gray, body["box"])
-        except (ValueError, TypeError, IndexError) as exc:
+        except plate_vision.ReferenceIssue as exc:
+            raise SetupError(exc.hint) from None
+        except (ValueError, TypeError, IndexError):
             raise SetupError(
-                "Mark a tight box around the bright plate. Use a sharp photo with a plate at least 96 × 20 pixels and the bumper visible."
-            ) from exc
+                "Draw a single box around the full plate inside the photo. Keep the bumper outside the box."
+            ) from None
         pair = {**vehicles.get(slot, {}), body["side"]: descriptor}
         updated = {**vehicles, slot: pair}
         if len(pair) == 2:
@@ -181,10 +183,12 @@ def _analyze(action, body, gray, lane, vehicles):
                 plate_vision.validate_references(
                     {k: v for k, v in updated.items() if len(v) == 2}
                 )
-            except ValueError as exc:
+            except plate_vision.ReferenceIssue as exc:
+                raise SetupError(exc.hint) from None
+            except ValueError:
                 raise SetupError(
                     "Check that both views show the same plate, the front and rear look different, and this vehicle is registered only once."
-                ) from exc
+                ) from None
         return updated
     if not lane or not vehicles or any(len(v) != 2 for v in vehicles.values()):
         raise SetupError(
@@ -355,22 +359,28 @@ class ArrivalView(HomeAssistantView):
         if action == "prepare":
             return await self._prepare(hass, user, d)
         if action in ("capture", "upload"):
-            d.clear_photo()
+            if action == "upload":
+                d.clear_photo()
             try:
                 if action == "capture":
                     gray, jpeg = await asyncio.create_task(
-                        plate_photo.async_capture(hass, d.cam), context=Context()
+                        plate_photo.async_capture(
+                            hass, d.cam, partial(self._current, hass, user, d)
+                        ),
+                        context=Context(),
                     )
                 else:
                     gray, jpeg = await plate_photo.async_upload(hass, data["image"])
             except (ValueError, TimeoutError) as exc:
                 message = (
-                    "No fresh frame. Check the camera connection and try again."
+                    "No fresh frame. Check the connection, wait for the camera to stop moving and try Capture still again."
                     if action == "capture"
                     else "Choose a smaller, valid JPEG photo."
                 )
                 raise SetupError(message) from exc
             self._current(hass, user, d)
+            # Keep the previous photo and its original expiry on failed captures.
+            d.clear_photo()
             d.gray = gray
             d.shot = secrets.token_hex(16)
             d.timer = asyncio.get_running_loop().call_later(

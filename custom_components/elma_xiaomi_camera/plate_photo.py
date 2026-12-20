@@ -11,10 +11,14 @@ from io import BytesIO
 import av
 
 from .pictures import VIDEO, VideoDecoder
+from .wire.hub import random_access
 
 _MAX_BYTES = 1_800_000
 _MAX_CHARS = 4 * ((_MAX_BYTES + 2) // 3)
 _TIMEOUT = 15
+_ATTEMPTS = 3
+_DECODE_LIMIT = 8
+_FRESH = 2
 _UNAVAILABLE = "Calibration image unavailable"
 _INVALID = "Invalid calibration image"
 
@@ -41,6 +45,10 @@ def _decode(decoder, frame, generation):
         return None
     image = images[-1]
     _check_size(image.width, image.height)
+    return image
+
+
+def _convert(image):
     with av.logging.Capture(local=True):
         # Calibration and the arrival worker must see identical luma conversion.
         gray = image.to_ndarray(format="gray")
@@ -48,32 +56,69 @@ def _decode(decoder, frame, generation):
             return gray, _preview(color)
 
 
-async def async_capture(hass, cam):
-    """Borrow a silent monitor reader, returning only its first decoded still."""
+async def async_capture(hass, cam, check=None):
+    """Try up to three fresh keyframes within one silent subscription and deadline."""
     try:
         hub = cam.hub
         epoch = hub.control_epoch
         if epoch % 2:
             raise ValueError(_UNAVAILABLE)
-        decoder = VideoDecoder()
+        attempts = remaining = 0
+        decoder = None
         async with asyncio.timeout(_TIMEOUT), hub.subscribe(monitor=True) as frames:
-            # A monitor starts on a keyframe. Bound malformed or delayed GOPs.
-            for _ in range(24):
+            # A damaged keyframe can leave dozens of unusable delta frames.
+            # Skip those without opening another session or flooding the executor.
+            for _ in range(_ATTEMPTS * 128):
                 arrived, frame = await anext(frames)
+                if epoch != hub.control_epoch or frames.closed:
+                    break
                 if frame.codec not in VIDEO:
                     continue
+                if random_access(frame):
+                    if attempts >= _ATTEMPTS:
+                        break
+                    if check is not None:
+                        check()
+                    attempts += 1
+                    remaining = _DECODE_LIMIT
+                    decoder = VideoDecoder()
+                if time.monotonic() - arrived > _FRESH:
+                    remaining = 0
+                if not remaining:
+                    continue
+                remaining -= 1
                 generation = frames.generation
-                result = await hass.async_add_executor_job(
+                source = hub.generation
+                image = await hass.async_add_executor_job(
                     _decode, decoder, frame, generation
                 )
-                if (
-                    epoch != hub.control_epoch
-                    or generation != frames.generation
-                    or time.monotonic() - arrived > 2
-                ):
+                if epoch != hub.control_epoch or frames.closed:
                     break
-                if result is not None:
+                if (
+                    generation != frames.generation
+                    or time.monotonic() - arrived > _FRESH
+                ):
+                    remaining = 0
+                    continue
+                if image is None:
+                    continue
+                # This frame is self-contained. A backlog of newer packets during
+                # JPEG conversion cannot invalidate it, but a source restart can.
+                try:
+                    result = await hass.async_add_executor_job(_convert, image)
+                except (ValueError, OSError, av.FFmpegError):
+                    remaining = 0
+                    continue
+                if epoch != hub.control_epoch or frames.closed:
+                    break
+                if (
+                    source == hub.generation
+                    and hub.streaming
+                    and time.monotonic() - arrived <= _FRESH
+                ):
                     return result
+                remaining = 0
+                del result, image
     except Exception:  # noqa: BLE001 - hide native errors, never catch cancellation
         raise ValueError(_UNAVAILABLE) from None
     raise ValueError(_UNAVAILABLE)
