@@ -17,6 +17,7 @@ from homeassistant.helpers.update_coordinator import (
 
 from .const import DOMAIN
 from .entity import camera_device
+from .plate_profiles import AUTO_MOVEMENT
 from .wire.controls import (
     CONTROL_MODELS,
     CameraControls,
@@ -47,6 +48,8 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
             entry.runtime_data.service, cam.peer.did, cam.peer.model
         )
         self.identity = cam.identity
+        self._entry = entry
+        self.pending_view_changes = 0
         self.device = camera_device(cam)
 
     async def _async_update_data(self) -> dict[str, Value]:
@@ -58,6 +61,16 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
 
     async def async_set(self, prop: Property, value: Value) -> None:
         """Verify every write by reading the camera setting back."""
+        monitored = self._entry.options.get("plate_monitoring", {})
+        if (
+            value is True
+            and prop.name in AUTO_MOVEMENT
+            and isinstance(monitored, dict)
+            and self.identity in monitored
+        ):
+            raise HomeAssistantError(
+                "Turn off Vehicle arrivals for this camera before enabling automatic tracking."
+            )
         if (
             not self.last_update_success
             or not self.data_or_none
@@ -65,6 +78,10 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
             or not prop.accepts(value)
         ):
             raise HomeAssistantError("Camera setting unavailable or invalid")
+        affects_view = prop.name in AUTO_MOVEMENT or prop.name == "camera_enabled"
+        if affects_view:
+            self.pending_view_changes += 1
+            self.async_update_listeners()
         try:
             async with asyncio.timeout(28):
                 verified = await self.client.set_property(prop.name, value)
@@ -77,6 +94,9 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
             raise HomeAssistantError(
                 "Camera setting change could not be confirmed. Refresh before retrying."
             ) from None
+        finally:
+            if affects_view:
+                self.pending_view_changes -= 1
         self.async_set_updated_data(verified)
 
 

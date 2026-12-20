@@ -36,7 +36,8 @@ def random_access(frame):
 
 
 class Reader:
-    def __init__(self):
+    def __init__(self, *, monitor=False):
+        self.monitor = monitor
         self.generation = self.drops = self.size = 0
         self.waiting = True
         self.queue = deque()
@@ -51,8 +52,11 @@ class Reader:
         self.generation += 1
 
     def offer(self, frame, key):
+        if self.monitor and not frame.codec.video:
+            return
         length = len(frame.payload)
-        if self.size + length > MAX_BYTES or len(self.queue) >= MAX_RECORDS:
+        limit = 8 if self.monitor else MAX_RECORDS
+        if self.size + length > MAX_BYTES or len(self.queue) >= limit:
             if not frame.codec.video:
                 self.drops += 1
                 return
@@ -62,7 +66,7 @@ class Reader:
             return
         self.waiting = False
         self.size += length
-        self.queue.append(frame)
+        self.queue.append((time.monotonic(), frame) if self.monitor else frame)
         self.ready.set()
 
     def __aiter__(self):
@@ -74,9 +78,9 @@ class Reader:
                 raise StopAsyncIteration
             self.ready.clear()
             await self.ready.wait()
-        frame = self.queue.popleft()
-        self.size -= len(frame.payload)
-        return frame
+        item = self.queue.popleft()
+        self.size -= len((item[1] if self.monitor else item).payload)
+        return item
 
     def close(self):
         self.reset()
@@ -109,6 +113,8 @@ class Hub:
         self._runner = self._timer = None
         self._closed = False
         self._readers = set()
+        self._source_audio = None
+        self.control_epoch = 0
         self._restart = asyncio.Event()
         self._active = None
         self._stream = None
@@ -150,7 +156,7 @@ class Hub:
             not stop
             and (
                 self._closed
-                or not self._readers
+                or not any(not getattr(r, "monitor", False) for r in self._readers)
                 or not self.streaming
                 or not self._viewing
                 or time.monotonic() - self.last_video > 2
@@ -170,9 +176,14 @@ class Hub:
         self._command_owner = asyncio.current_task()
         if speaker:
             self._speaker = self._command_owner
+        else:
+            # Odd while PTZ or a preset may move the view, even during setup.
+            self.control_epoch += 1
         try:
             yield stream
         finally:
+            if not speaker:
+                self.control_epoch += 1
             self._speaker = self._command_owner = None
 
     @asynccontextmanager
@@ -193,35 +204,67 @@ class Hub:
     def reconnect(self):
         """Renew this client's session only. Never reboot a device."""
         self._restart.set()
-        if self._active:
+        if self._active and not self._active.cancelling():
             self._active.cancel()
 
     def _expire(self):
         self._timer = None
-        if not self._readers and self._runner:
-            self._runner.cancel()
+        if not self._readers:
+            self._cancel_runner()
+
+    def _cancel_runner(self):
+        runner = self._runner
+        if not runner or runner.cancelling():
+            return
+        # _run is awaiting the producer. A second cancellation would interrupt
+        # its bounded stop. It checks for shutdown and readers after cleanup.
+        if self._active and self._active.cancelling():
+            return
+        runner.cancel()
+        runner.add_done_callback(self._retire_runner)
+
+    def _retire_runner(self, runner):
+        # A worker cancelled before its first instruction never runs its finally.
+        if self._runner is runner:
+            self._runner = None
 
     @asynccontextmanager
-    async def subscribe(self):
+    async def subscribe(self, *, monitor=False):
         if self._runner and self._runner.cancelling():
-            await asyncio.gather(self._runner, return_exceptions=True)
+            await asyncio.shield(asyncio.gather(self._runner, return_exceptions=True))
         if self._closed or len(self._readers) >= 12:
             raise RuntimeError("Camera reader unavailable")
         if self._timer:
             self._timer.cancel()
             self._timer = None
-        reader = Reader()
+        reader = Reader(monitor=monitor)
         self._readers.add(reader)
         if not self._runner:
             self._runner = asyncio.create_task(self._run())
+        elif self._source_audio is False and self.audio and not monitor:
+            # A viewer needs audio on a previously silent background session.
+            self.reconnect()
+        elif monitor and self._source_audio and all(r.monitor for r in self._readers):
+            # Replacing a viewer during its idle grace period.
+            self.reconnect()
         try:
             yield reader
         finally:
             reader.close()
             self._readers.discard(reader)
+            if (
+                self._source_audio
+                and not monitor
+                and self._readers
+                and all(r.monitor for r in self._readers)
+                and not self._closed
+            ):
+                self.reconnect()
             if not self._readers and self._speaker and not self._speaker.cancelling():
                 self._speaker.cancel()
-            if not self._readers and not self._closed and not self._timer:
+            if monitor and not self._readers:
+                self._expire()
+            elif not self._readers and not self._closed and not self._timer:
                 self._timer = asyncio.get_running_loop().call_later(
                     self._idle, self._expire
                 )
@@ -229,13 +272,14 @@ class Hub:
     async def _produce(self):
         renew_at = time.monotonic() + RENEW_AFTER
         session = await self._grant()
+        self._source_audio = self.audio and any(not r.monitor for r in self._readers)
         async with (
             open_miss(
                 self.host,
                 session,
                 channel=self.channel,
                 quality=self.quality,
-                audio=self.audio,
+                audio=self._source_audio,
                 model=self.model,
             ) as stream,
             self._live_session(stream),
@@ -327,6 +371,7 @@ class Hub:
                     self.last_error = "connection"
                 finally:
                     self._active = None
+                    self._source_audio = None
                     for reader in self._readers:
                         reader.reset()
                 if self._closed or not self._readers:
@@ -359,5 +404,5 @@ class Hub:
         for reader in self._readers:
             reader.close()
         if self._runner:
-            self._runner.cancel()
-            await asyncio.gather(self._runner, return_exceptions=True)
+            self._cancel_runner()
+            await asyncio.shield(asyncio.gather(self._runner, return_exceptions=True))

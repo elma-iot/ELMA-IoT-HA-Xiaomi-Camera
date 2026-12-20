@@ -1,0 +1,440 @@
+"""Short-lived, admin-only calibration sessions in the Home Assistant UI."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import secrets
+from contextvars import Context
+from dataclasses import dataclass, field
+from functools import partial
+
+from aiohttp import web
+from homeassistant.auth.permissions.const import POLICY_CONTROL, POLICY_READ
+from homeassistant.components.http import (
+    KEY_HASS,
+    KEY_HASS_REFRESH_TOKEN_ID,
+    KEY_HASS_USER,
+    HomeAssistantView,
+    require_admin,
+)
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
+
+from . import plate_photo, plate_profiles, plate_store
+from .const import DOMAIN
+from .models import MODEL_700SA
+
+_KEY = DOMAIN + "_arrival_setup"
+_LANE = ("region", "outside", "approach", "anchor")
+_SLOTS = frozenset(f"vehicle_{n}" for n in range(1, 17))
+_MAX_BODY = 2_401_024
+_SHOT_TTL = 180
+_DRAFT_TTL = 900
+_HEADERS = {"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"}
+_ACTIONS = {
+    "list": set(),
+    "open": {"camera"},
+    "capture": set(),
+    "upload": {"image"},
+    "lane": {"shot", "boxes"},
+    "reference": {"shot", "vehicle", "side", "box"},
+    "check": {"shot"},
+    "remove": {"vehicle"},
+    "save": set(),
+    "delete": set(),
+    "close": set(),
+}
+
+
+class SetupError(Exception):
+    """Only constant, non-sensitive messages are suitable for the panel."""
+
+
+def _eligible(hass, user):
+    if not user.is_active or not user.is_admin:
+        return
+    registry = er.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state != ConfigEntryState.LOADED or "account" not in entry.data:
+            continue
+        for cam in entry.runtime_data.cameras:
+            if cam.peer.model != MODEL_700SA or cam.hub is None:
+                continue
+            uid = cam.identity + "_primary"
+            eid = registry.async_get_entity_id("camera", DOMAIN, uid)
+            row = registry.async_get(eid) if eid else None
+            if (
+                not row
+                or row.config_entry_id != entry.entry_id
+                or row.disabled_by
+                or row.unique_id != uid
+                or row.platform != DOMAIN
+                or not user.permissions.check_entity(eid, POLICY_READ)
+                or not user.permissions.check_entity(eid, POLICY_CONTROL)
+            ):
+                continue
+            yield eid, entry, cam
+
+
+def _monitoring(entry, cam):
+    selected = entry.options.get("plate_monitoring", {})
+    return not isinstance(selected, dict) or cam.identity in selected
+
+
+def _resolve(hass, user, eid):
+    for candidate, entry, cam in _eligible(hass, user):
+        if candidate == eid:
+            if _monitoring(entry, cam):
+                raise SetupError(
+                    "Turn off Vehicle arrivals for this camera in Configure before editing."
+                )
+            return cam
+    raise SetupError("Camera unavailable. Refresh the camera list.")
+
+
+def _validate(data):
+    if (
+        type(data) is not dict
+        or type(action := data.get("action")) is not str
+        or action not in _ACTIONS
+    ):
+        raise SetupError("Unknown setup operation.")
+    keys = {"action"} if action in ("list", "open") else {"action", "draft"}
+    if set(data) != keys | _ACTIONS[action]:
+        raise SetupError("Invalid setup request.")
+    if "vehicle" in data and (
+        type(data["vehicle"]) is not str or data["vehicle"] not in _SLOTS
+    ):
+        raise SetupError("Select a vehicle slot.")
+    if "side" in data and data["side"] not in ("front", "rear"):
+        raise SetupError("Select the front or rear view.")
+    if "camera" in data and (
+        type(data["camera"]) is not str or len(data["camera"]) > 256
+    ):
+        raise SetupError("Select a camera.")
+    for key in ("draft", "shot"):
+        if key in data and (
+            type(data[key]) is not str or not re.fullmatch("[a-f0-9]{32}", data[key])
+        ):
+            raise SetupError("Selection expired. Open the camera again.")
+    return action
+
+
+def _analyze(action, body, gray, lane, vehicles):
+    """Run the same vision and calibration checks as the background worker."""
+    from . import plate_vision
+
+    if action == "lane":
+        boxes = body["boxes"]
+        if type(boxes) is not list or len(boxes) != 4:
+            raise SetupError("Mark the lane, both zones and a fixed landmark.")
+        view = dict(zip(_LANE, boxes, strict=True))
+        try:
+            view["scene"] = plate_profiles.scene_signature(gray, view["anchor"])
+            plate_profiles.validate_lane(view)
+        except (ValueError, TypeError, IndexError) as exc:
+            raise SetupError(
+                "Draw two separate zones inside the lane. Use a textured landmark at least 48 × 48 pixels outside the lane."
+            ) from exc
+        return view
+    if action == "reference":
+        slot = body["vehicle"]
+        try:
+            descriptor = plate_vision.enroll(gray, body["box"])
+        except (ValueError, TypeError, IndexError) as exc:
+            raise SetupError(
+                "Mark a tight box around the bright plate. Use a sharp photo with a plate at least 96 × 20 pixels and the bumper visible."
+            ) from exc
+        pair = {**vehicles.get(slot, {}), body["side"]: descriptor}
+        updated = {**vehicles, slot: pair}
+        if len(pair) == 2:
+            try:
+                plate_vision.validate_references(
+                    {k: v for k, v in updated.items() if len(v) == 2}
+                )
+            except ValueError as exc:
+                raise SetupError(
+                    "Check that both views show the same plate, the front and rear look different, and this vehicle is registered only once."
+                ) from exc
+        return updated
+    if not lane or not vehicles or any(len(v) != 2 for v in vehicles.values()):
+        raise SetupError(
+            "Mark the lane and complete both views for every vehicle first."
+        )
+    if not plate_profiles.scene_matches(gray, lane):
+        return "The fixed landmark does not match. Check the camera angle, framing and lighting."
+    match = plate_vision.match(gray, lane["region"], vehicles)
+    if not match:
+        return "No clear match in the search area. Check plate size, lighting and reference views."
+    alias, side, _ = match
+    return f"Matched {alias} ({side} view). A single photo does not trigger an arrival."
+
+
+@dataclass(slots=True, repr=False)
+class Draft:
+    owner: tuple
+    eid: str
+    cam: object
+    digest: str | None
+    lane: dict
+    vehicles: dict
+    key: str = field(default_factory=lambda: secrets.token_hex(16))
+    shot: str | None = None
+    gray: object = None
+    timer: object = None
+    expiry: object = None
+
+    def status(self):
+        return {
+            "draft": self.key,
+            "lane": bool(self.lane),
+            "saved": self.digest is not None,
+            "vehicles": {name: sorted(sides) for name, sides in self.vehicles.items()},
+        }
+
+    def clear_photo(self):
+        if self.timer:
+            self.timer.cancel()
+        self.gray = self.shot = self.timer = None
+
+    def close(self):
+        self.clear_photo()
+        if self.expiry:
+            self.expiry.cancel()
+        self.expiry = None
+        self.lane = {}
+        self.vehicles = {}
+
+
+class ArrivalView(HomeAssistantView):
+    """No public URLs, filesystem parameters, raw identifiers or event-bus photos."""
+
+    url = "/api/elma_xiaomi_camera/arrivals"
+    name = "api:elma_xiaomi_camera:arrivals"
+    requires_auth = True
+    max_body_size = _MAX_BODY
+
+    def __init__(self):
+        self._drafts = {}
+        self._busy = set()
+
+    @callback
+    def forget(self, cam):
+        for d in tuple(self._drafts.values()):
+            if d.cam is cam:
+                self._drop(d)
+
+    def _drop(self, d):
+        if self._drafts.get(d.owner) is d:
+            del self._drafts[d.owner]
+        d.close()
+
+    def _current(self, hass, user, d):
+        if (
+            self._drafts.get(d.owner) is not d
+            or _resolve(hass, user, d.eid) is not d.cam
+        ):
+            raise SetupError("Camera settings changed. Open the camera again.")
+
+    async def _dispatch(self, hass, user, owner, data):
+        action = _validate(data)
+        if action == "list":
+            return {
+                "cameras": [
+                    {
+                        "id": eid,
+                        "name": cam.name,
+                        "fixed": plate_profiles.fixed_view(cam),
+                        "monitoring": _monitoring(entry, cam),
+                        "quality": cam.hub.quality,
+                    }
+                    for eid, entry, cam in _eligible(hass, user)
+                ]
+            }
+        d = self._drafts.get(owner)
+        if action == "open":
+            if d is None and len(self._drafts) >= 4:
+                raise SetupError("Too many open sessions. Close another setup window.")
+            eid = data["camera"]
+            cam = _resolve(hass, user, eid)
+            try:
+                digest, profile = await plate_store.async_open(hass, cam)
+            except (ValueError, OSError) as exc:
+                raise SetupError(
+                    "Cannot read the saved calibration. Check Home Assistant storage."
+                ) from exc
+            if _resolve(hass, user, eid) is not cam:
+                raise SetupError("Camera changed. Reopen setup.")
+            if owner not in self._drafts and len(self._drafts) >= 4:
+                raise SetupError("Too many open sessions. Close another setup window.")
+            if d:
+                self._drop(d)
+            lane = {key: profile[key] for key in (*_LANE, "scene")} if profile else {}
+            d = Draft(
+                owner, eid, cam, digest, lane, profile["vehicles"] if profile else {}
+            )
+            self._drafts[owner] = d
+        if not d or (action != "open" and d.key != data["draft"]):
+            raise SetupError(
+                "Setup expired or opened in another tab. Select the camera again."
+            )
+        if action == "close":
+            self._drop(d)
+            return {}
+        self._current(hass, user, d)
+        if d.expiry:
+            d.expiry.cancel()
+        # Do not let HA's current HTTP request (including the uploaded photo)
+        # follow a timer or a shared video producer beyond the request lifetime.
+        d.expiry = asyncio.get_running_loop().call_later(
+            _DRAFT_TTL, self._drop, d, context=Context()
+        )
+        if action in ("capture", "upload"):
+            d.clear_photo()
+            try:
+                if action == "capture":
+                    gray, jpeg = await asyncio.create_task(
+                        plate_photo.async_capture(hass, d.cam), context=Context()
+                    )
+                else:
+                    gray, jpeg = await plate_photo.async_upload(hass, data["image"])
+            except (ValueError, TimeoutError) as exc:
+                message = (
+                    "No fresh frame. Check the camera connection and try again."
+                    if action == "capture"
+                    else "Choose a smaller, valid JPEG photo."
+                )
+                raise SetupError(message) from exc
+            self._current(hass, user, d)
+            d.gray = gray
+            d.shot = secrets.token_hex(16)
+            d.timer = asyncio.get_running_loop().call_later(
+                _SHOT_TTL, d.clear_photo, context=Context()
+            )
+            h, w = gray.shape
+            return {"shot": d.shot, "image": jpeg, "width": w, "height": h}
+        if action in ("lane", "reference", "check"):
+            if d.gray is None or d.shot != data["shot"]:
+                raise SetupError("Photo expired. Capture or choose a fresh photo.")
+            result = await hass.async_add_executor_job(
+                _analyze, action, data, d.gray, d.lane, d.vehicles
+            )
+            self._current(hass, user, d)
+            if d.shot != data["shot"]:
+                raise SetupError("Photo expired. Capture or choose a fresh photo.")
+            if action == "lane":
+                d.lane = result
+            elif action == "reference":
+                d.vehicles = result
+            else:
+                return {"message": result}
+        elif action == "remove":
+            d.vehicles.pop(data["vehicle"], None)
+        elif action == "save":
+            if (
+                not d.lane
+                or not d.vehicles
+                or any(len(v) != 2 for v in d.vehicles.values())
+            ):
+                raise SetupError(
+                    "Mark the lane and finish both views for every vehicle before saving."
+                )
+            profile = {
+                "camera": plate_profiles.camera_number(d.cam),
+                "version": 1,
+                **d.lane,
+                "vehicles": d.vehicles,
+            }
+            try:
+                digest = await plate_store.async_save(hass, d.cam, profile, d.digest)
+            except (OSError, ValueError) as exc:
+                raise SetupError(
+                    "Save failed. Check storage or reopen the latest calibration."
+                ) from exc
+            self._current(hass, user, d)
+            d.digest = digest
+            d.clear_photo()
+        elif action == "delete":
+            if d.digest is not None:
+                try:
+                    await plate_store.async_delete(hass, d.cam, d.digest)
+                except (OSError, ValueError) as exc:
+                    raise SetupError(
+                        "Delete failed. Reopen the camera and check its calibration."
+                    ) from exc
+                self._current(hass, user, d)
+            d.clear_photo()
+            d.lane = {}
+            d.vehicles = {}
+            d.digest = None
+        return d.status()
+
+    @require_admin
+    async def post(self, request):
+        user = request[KEY_HASS_USER]
+        auth = request.get(KEY_HASS_REFRESH_TOKEN_ID)
+        if (
+            not user.is_active
+            or not auth
+            or request.query
+            or not request.headers.get("Authorization", "").startswith("Bearer ")
+            or request.headers.get("Sec-Fetch-Site", "same-origin") != "same-origin"
+            or not request.secure
+            and not (
+                request.remote in ("127.0.0.1", "::1")
+                and re.fullmatch(
+                    r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]{1,5})?", request.host
+                )
+            )
+        ):
+            raise web.HTTPForbidden
+        if (
+            request.content_type not in ("application/json", "text/plain")
+            or "Content-Encoding" in request.headers
+            or "Transfer-Encoding" in request.headers
+            or request.content_length is None
+            or not 0 < request.content_length <= _MAX_BODY
+        ):
+            raise web.HTTPBadRequest
+        hass = request.app[KEY_HASS]
+        owner = (user.id, auth)
+        if owner in self._busy or len(self._busy) >= 4:
+            return web.json_response(
+                {"error": "Another setup request is running. Try again shortly."},
+                headers=_HEADERS,
+            )
+        self._busy.add(owner)
+        try:
+            async with asyncio.timeout(15):
+                raw = await request.read()
+            if len(raw) != request.content_length:
+                raise SetupError("Incomplete request.")
+            body = await hass.async_add_executor_job(json.loads, raw)
+            result = await self._dispatch(hass, user, owner, body)
+        except SetupError as exc:
+            result = {"error": str(exc)}
+        except Exception:  # noqa: BLE001 - never include media, tokens or parser errors
+            result = {
+                "error": "Could not complete setup. Check the camera and try again."
+            }
+        finally:
+            self._busy.discard(owner)
+        return web.json_response(result, headers=_HEADERS)
+
+
+@callback
+def register(hass, entry):
+    """One HA view per process. An unload immediately invalidates old drafts."""
+    cameras = [c for c in entry.runtime_data.cameras if c.peer.model == MODEL_700SA]
+    if not cameras or getattr(hass, "http", None) is None:
+        return
+    view = hass.data.get(_KEY)
+    if view is None:
+        view = ArrivalView()
+        hass.http.register_view(view)
+        hass.data[_KEY] = view
+    for cam in cameras:
+        entry.async_on_unload(partial(view.forget, cam))

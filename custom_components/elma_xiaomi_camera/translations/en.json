@@ -74,9 +74,26 @@
         "description": "Choosing Check for updates or Previous versions may contact GitHub for public release information. You can review a version before installing it through HACS.",
         "menu_options": {
           "preferences": "Camera preferences",
+          "vehicle_arrivals": "Vehicle arrivals (experimental)",
           "check_updates": "Check for updates",
           "previous_versions": "Previous versions",
           "automatic_updates": "Automatic updates"
+        }
+      },
+      "vehicle_arrivals": {
+        "title": "Vehicle arrivals (experimental)",
+        "description": "First open [Vehicle arrivals](/elma-vehicle-arrivals) in Home Assistant to mark a fixed view and register vehicles. Then return here and select the CW700S to monitor. Monitoring starts off on every camera. Visual matching uses front and rear references and cannot read unknown plate numbers.",
+        "data": {
+          "camera": "Camera"
+        }
+      },
+      "vehicle_arrival_mode": {
+        "title": "Vehicle arrivals for {camera}",
+        "description": "Keep the camera in a fixed position. Use [Vehicle arrivals]({profile}) to mark the lane, register both views of each vehicle and save. Return here to select the direction and known vehicles. Choose Off before editing a saved calibration.\n\nMonitoring keeps video running when the dashboard is closed. Home Assistant matches locally and renews video grants through Xiaomi. Use events for notifications only. Saving changes briefly interrupts camera streams.",
+        "data": {
+          "side": "Plate reference view on arrival",
+          "vehicles": "Enrolled vehicles to match",
+          "confirm": "Enable background video monitoring for this camera"
         }
       },
       "previous_versions": {
@@ -126,7 +143,14 @@
         }
       }
     },
+    "error": {
+      "vehicle_confirm": "Check the box to allow background video monitoring or choose Off.",
+      "vehicle_fixed_view": "Enable the camera and turn off Motion tracking, Human tracking, Cruise and AI frame. Wait for the camera settings to refresh, then confirm again.",
+      "vehicle_selection": "Select at least one enrolled vehicle.",
+      "vehicle_profile": "No usable calibration. Open Vehicle arrivals in the Home Assistant sidebar, save the lane and both vehicle views, then reopen Configure. Choose Off before editing a saved calibration."
+    },
     "abort": {
+      "vehicle_changed": "The camera, its profile or its monitoring settings changed. Reopen Vehicle arrivals to review the current choices.",
       "update_admin_required": "Open the integration options again as a Home Assistant administrator. The same administrator must review and confirm changes.",
       "downgrade_automatic": "Turn off Automatic updates before installing a previous version.",
       "downgrade_unavailable": "No eligible previous version could be verified. Refresh the repository in HACS and enable its prerelease switch for alpha or beta versions. Downgrades here require a matching HACS installation. [View GitHub releases]({releases}).",

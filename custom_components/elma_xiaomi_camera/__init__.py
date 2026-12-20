@@ -12,7 +12,7 @@ from homeassistant.exceptions import (
     ConfigEntryNotReady,
 )
 
-from . import auto_update, control_coordinator, enrollment
+from . import arrival_setup, auto_update, control_coordinator, enrollment, plate_store
 from .account import AccountService, identity, restore
 from .const import (
     DEFAULT_AUDIO,
@@ -35,6 +35,7 @@ _DIAGNOSTICS = (Platform.BINARY_SENSOR, Platform.SENSOR)
 _PLATFORMS = (
     *_DIAGNOSTICS,
     Platform.CAMERA,
+    Platform.EVENT,
     *control_coordinator.PLATFORMS,
     Platform.SIREN,
 )
@@ -190,6 +191,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     ):
         setup_talk(hass, entry)
     await hass.config_entries.async_forward_entry_setups(entry, _PLATFORMS)
+    arrival_setup.register(hass, entry)
     await async_register_overlay(hass, entry)
     return True
 
@@ -203,4 +205,6 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Forget local access only when the account entry is actually removed."""
     if "account" in entry.data and entry.unique_id == entry.data["account"]:
         await SessionStore(hass, entry.unique_id).remove()
+        for key in entry.data.get("cameras", ()):
+            await plate_store.async_forget(hass, key)
         await auto_update.remove(hass, entry)

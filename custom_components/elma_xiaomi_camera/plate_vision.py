@@ -1,0 +1,451 @@
+"""Conservative local template matching for an enrolled single-row AZ plate.
+
+A worker receives a monochrome frame. Only quantized feature projections leave
+enrollment. Treat those descriptors as sensitive vehicle identifiers.
+The detector assumes a bounded, roughly horizontal, bright rectangular plate.
+It rejects ambiguous matches and never attempts unconstrained OCR.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from functools import lru_cache
+from math import ceil, floor, isfinite
+
+import numpy as np
+
+_MIN_WIDTH = 96
+_MAX_WIDTH = 768
+_GLYPH_DIM = 80
+_BODY_DIM = 192
+_VERSION = 1
+_LIMIT = 16
+_ALIASES = frozenset(f"vehicle_{i}" for i in range(1, _LIMIT + 1))
+_INVALID = "Invalid plate descriptor"
+_ENROLL = (
+    "Use a bright, tightly marked seven-character plate with visible vehicle detail"
+)
+
+
+def _rect(gray, box):
+    if (
+        not isinstance(gray, np.ndarray)
+        or gray.ndim != 2
+        or gray.dtype != np.uint8
+        or not 1 <= gray.shape[0] <= 2304
+        or not 1 <= gray.shape[1] <= 4096
+        or not isinstance(box, (list, tuple))
+        or len(box) != 4
+        or not all(type(v) in (int, float) and 0 <= v <= 1 and isfinite(v) for v in box)
+    ):
+        raise ValueError(_ENROLL)
+    h, w = gray.shape
+    x1, y1, x2, y2 = box
+    if x2 <= x1 or y2 <= y1:
+        raise ValueError(_ENROLL)
+    return floor(x1 * w), floor(y1 * h), ceil(x2 * w), ceil(y2 * h)
+
+
+def _runs(mask):
+    # False padding ensures complete start/stop pairs on each row.
+    padded = np.pad(mask, ((0, 0), (1, 1)))
+    changes = padded[:, :-1] != padded[:, 1:]
+    if np.count_nonzero(changes) > 260_000:
+        raise ValueError(_ENROLL)
+    return np.flatnonzero(changes).reshape(-1, 2).T
+
+
+def _candidates(gray, area):
+    """Try level and modestly sloped plates with bounded row realignment."""
+    left, top, right, bottom = area
+    roi = gray[top:bottom, left:right]
+    if roi.shape[0] < 20 or roi.shape[1] < _MIN_WIDTH:
+        return []
+    # Preserve every row, including single-pixel borders on distant plates.
+    boxes = []
+    for slope in (0, 0.14, -0.14, 0.07, -0.07, 0.18, -0.18):
+        # Include shear padding in the budget, even for wide, short regions.
+        pixels = roi.size + ceil(roi.shape[1] ** 2 * abs(slope))
+        step = max(1, ceil(pixels / (1_100_000 if not slope else 410_000)))
+        sample = roi[:, ::step]
+        shift = np.rint(
+            (np.arange(sample.shape[1]) * step - roi.shape[1] / 2) * slope
+        ).astype(int)
+        pad = int(np.max(np.abs(shift)))
+        if slope:
+            indices = np.arange(-pad, len(sample) + pad)[:, None] + shift
+            sample = np.take_along_axis(
+                sample, indices.clip(0, len(sample) - 1), axis=0
+            )
+            sample[(indices < 0) | (indices >= len(roi))] = 0
+        for x1, y1, x2, y2, threshold in _edges(sample, step, slope):
+            if step > 1:
+                # Restore true horizontal edges after subsampling the search.
+                cols = np.arange(max(0, x1 - step), min(right - left, x2 + 1))
+                rows = (
+                    y1
+                    + 2
+                    - pad
+                    + np.rint((cols - roi.shape[1] / 2) * slope).astype(int)
+                )
+                bright = cols[roi[rows.clip(0, len(roi) - 1), cols] >= threshold]
+                if not len(bright):
+                    continue
+                x1, x2 = int(bright[0]), int(bright[-1]) + 1
+            x2 = min(x2, right - left)
+            if not _MIN_WIDTH <= x2 - x1 <= _MAX_WIDTH:
+                continue
+            delta = (
+                np.rint((np.arange(x1, x2) - roi.shape[1] / 2) * slope).astype(int)
+                - pad
+            )
+            low, high = y1 + int(delta.min()), y2 + int(delta.max())
+            if low < 0 or high > len(roi):
+                continue
+            box = (left + x1, top + low, left + x2, top + high)
+            if any(
+                max(abs(a - b) for a, b in zip(other, box, strict=True)) <= 2
+                for other, _ in boxes
+            ):
+                continue
+            plate = roi[np.arange(y1, y2)[:, None] + delta, np.arange(x1, x2)]
+            boxes.append((box, plate))
+            if len(boxes) > 16:
+                raise ValueError(_ENROLL)
+    return boxes
+
+
+def _edges(sample, step, slope):
+    """Pair long white horizontal edges, bounding repetitive scenes."""
+    for threshold in (178, 138) if slope else (178, 138, 214):
+        white = sample >= threshold
+        if threshold == 138:
+            # A thin border, fasteners or compression can break an otherwise
+            # continuous edge. Bridge short gaps only for candidate search.
+            radius = max(1, 6 // step)
+            counts = np.pad(white, ((0, 0), (radius + 1, radius))).cumsum(
+                axis=1, dtype=np.int16
+            )
+            span = radius * 2 + 1
+            white = counts[:, span:] - counts[:, :-span] > radius
+        start, stop = _runs(white)
+        lengths = (stop - start) * step
+        index = np.flatnonzero((lengths >= _MIN_WIDTH) & (lengths <= _MAX_WIDTH))
+        if index.size > 10_000:
+            raise ValueError(_ENROLL)
+        y, x = np.divmod(start[index], white.shape[1] + 1)
+        width = stop[index] - start[index]
+        # Verify dark surroundings above and below, separate from the ink.
+        points = x[:, None] + (width[:, None] * np.arange(1, 17)) // 17
+        distance = 2 if slope else 1
+        above = white[np.maximum(y - distance, 0)[:, None], points].sum(axis=1)
+        below = white[np.minimum(y + distance, len(white) - 1)[:, None], points].sum(
+            axis=1
+        )
+        heads = np.flatnonzero((above <= 6) | (y == 0))
+        tails = np.flatnonzero((below <= 6) | (y == len(white) - 1))
+        if len(heads) > 300 or len(tails) > 300:
+            raise ValueError(_ENROLL)
+        if not len(heads) or not len(tails):
+            continue
+        h = y[tails] - y[heads, None] + 1
+        w = width[heads, None] * step
+        hit = (
+            (h >= 20)
+            & (3.5 * h <= w)
+            & (w <= 6.2 * h)
+            & (np.abs(x[heads, None] - x[tails]) * step <= w * 0.03)
+            & (np.abs(width[heads, None] - width[tails]) * step <= w * 0.04)
+        )
+        if np.count_nonzero(hit) > 48:
+            raise ValueError(_ENROLL)
+        for i, j in zip(*np.nonzero(hit), strict=True):
+            a, b = heads[i], tails[j]
+            x1 = int(x[a] + x[b]) * step // 2
+            x2 = x1 + int(width[a] + width[b]) * step // 2
+            yield x1, int(y[a]), x2, int(y[b]) + 1, threshold
+
+
+@lru_cache(maxsize=2)
+def _projection(dim, length):
+    """Fixed signed projections mix pooled image features into compact vectors."""
+    rng = np.random.default_rng(0x454C4D41 + dim)
+    return (
+        rng.integers(0, 2, (dim, length), dtype=np.uint8).astype(np.float32) * 2
+    ) - 1
+
+
+def _encode(features, dim):
+    vectors = features.reshape(len(features), -1)
+    projected = np.einsum("ij,kj->ik", vectors, _projection(dim, vectors.shape[1]))
+    length = np.linalg.norm(projected, axis=1, keepdims=True)
+    if np.any(length < 1e-4):
+        raise ValueError(_ENROLL)
+    return np.rint(projected * (120 / length)).astype(np.int8)
+
+
+def _sample_glyph(ink):
+    """Bilinear, size-normalized silhouette for a single dark glyph."""
+    # Use ink moments to compensate for fractional edge pixels on small plates.
+    h, w = ink.shape
+    yweights, xweights = ink.sum(axis=1) / ink.sum(), ink.sum(axis=0) / ink.sum()
+    yc, xc = np.arange(h) @ yweights, np.arange(w) @ xweights
+    sy = np.sqrt(((np.arange(h) - yc) ** 2) @ yweights + 1 / 12)
+    sx = np.sqrt(((np.arange(w) - xc) ** 2) @ xweights + 1 / 12)
+    ink = np.pad(ink, 1)
+    h, w = ink.shape
+    y = np.clip((np.arange(18, dtype=np.float32) - 8.5) * sy / 4.5 + yc + 1, 0, h - 1)
+    x = np.clip((np.arange(12, dtype=np.float32) - 5.5) * sx / 3 + xc + 1, 0, w - 1)
+    i, j = y.astype(np.intp), x.astype(np.intp)
+    dy, dx = (y - i)[:, None], x - j
+    rows = (1 - dy) * ink[i] + dy * ink[np.minimum(i + 1, h - 1)]
+    result = (1 - dx) * rows[:, j] + dx * rows[:, np.minimum(j + 1, w - 1)]
+    return result.astype(np.float32)
+
+
+def _rim(edge):
+    """Thickness of a continuous dark frame, bounded by the plate margin."""
+    margin = edge[: max(1, round(0.1 * min(edge.shape)))]
+    return int(np.logical_and.accumulate((margin < 126).mean(axis=1) > 0.75).sum())
+
+
+def _glyphs(plate):
+    # A marked rectangle may still include the dark outer border. Discard it
+    # before estimating contrast, without relaxing minimum reading resolution.
+    plate = plate[
+        _rim(plate) : len(plate) - _rim(plate[::-1]),
+        _rim(plate.T) : plate.shape[1] - _rim(plate.T[::-1]),
+    ]
+    h, w = plate.shape
+    if w < _MIN_WIDTH or h < 20:
+        raise ValueError(_ENROLL)
+    dark, bright = np.percentile(plate, (4, 85))
+    if bright < 144 or bright - dark < 78:
+        raise ValueError(_ENROLL)
+    ink = np.clip(
+        (float(bright) - plate.astype(np.float32)) / float(bright - dark), 0, 1
+    )
+    mask = ink >= 0.5
+    if not 0.07 <= mask.mean() <= 0.49:
+        raise ValueError(_ENROLL)
+    # Columns separate glyphs. Ignore short hyphens and the country panel.
+    inset = max(1, round(0.04 * h))
+    # Keep only marks connected to a stroke in the main band of the text.
+    # Screw heads and the frame must not become part of an adjacent glyph.
+    mask[:inset] = mask[-inset:] = False
+    for edge in (mask, mask[::-1]):
+        for row in range(round(0.15 * h) - 1, inset - 1, -1):
+            inner = edge[row + 1]
+            supported = inner.copy()
+            supported[1:] |= inner[:-1]
+            supported[:-1] |= inner[1:]
+            edge[row] &= supported
+    starts, ends = _runs((mask.sum(axis=0) >= max(1, h * 0.02))[None, :])
+    if len(starts) > 16:
+        raise ValueError(_ENROLL)
+    letters = []
+    for a, b in zip(starts, ends, strict=True):
+        if b - a < 0.075 * h:
+            continue
+        ys = np.flatnonzero(mask[:, a:b].any(axis=1))
+        if len(ys) < h * 0.44:
+            continue
+        first, last = ys[0], ys[-1] + 1
+        if a < 0.08 * w and (last - first > 0.92 * h or b - a > 0.68 * h):
+            continue
+        letters.append((a, b, first, last))
+    if len(letters) == 8 and letters[0][1] < 0.15 * w:
+        letters.pop(0)
+    if len(letters) != 7:
+        raise ValueError(_ENROLL)
+    widths, heights, samples = [], [], []
+    for a, b, first, last in letters:
+        height = last - first
+        if height < 0.45 * h or height > 0.94 * h or b - a > 1.08 * height:
+            raise ValueError(_ENROLL)
+        heights.append(height)
+        widths.append(round(100 * (b - a) / height))
+        samples.append(_sample_glyph(ink[first:last, a:b]))
+    if min(heights) < max(heights) * 0.80 or letters[-1][1] - letters[0][0] < 0.60 * w:
+        raise ValueError(_ENROLL)
+    shapes = np.stack(samples)
+    return _encode(shapes - 0.5, _GLYPH_DIM), np.array(widths, dtype=np.int16)
+
+
+def _vehicle(gray, box):
+    """Compare grayscale bodywork contours outside a generous plate exclusion."""
+    x1, y1, x2, y2 = box
+    w = x2 - x1
+    left, right = x1 - round(0.80 * w), x2 + round(0.80 * w)
+    t, b = y1 - round(0.55 * w), y2 + round(0.30 * w)
+    if left < 0 or t < 0 or right > gray.shape[1] or b > gray.shape[0]:
+        raise ValueError(_ENROLL)
+    view = gray[t:b, left:right]
+    # Pool surrounding appearance to fixed cells. The middle band excludes
+    # the complete plate and frame so a familiar plate alone cannot pass.
+    rows = np.linspace(0, len(view), 22, dtype=int)
+    cols = np.linspace(0, view.shape[1], 53, dtype=int)
+    sums = np.add.reduceat(view, rows[:-1], axis=0, dtype=np.float32)
+    pooled = np.add.reduceat(sums, cols[:-1], axis=1)
+    pooled /= np.diff(rows)[:, None] * np.diff(cols)
+    outside = np.ones_like(pooled, dtype=bool)
+    outside[8:18, 14:38] = False
+    values = pooled[outside]
+    if values.std() < 14:
+        raise ValueError(_ENROLL)
+    pooled = np.clip((pooled - values.mean()) / values.std(), -2, 2)
+    pooled[~outside] = 0
+    horizontal = np.diff(pooled, axis=1)
+    vertical = np.diff(pooled, axis=0)
+    if np.mean(np.abs(horizontal)) + np.mean(np.abs(vertical)) < 0.10:
+        raise ValueError(_ENROLL)
+    vector = np.concatenate((pooled[outside], horizontal.ravel(), vertical.ravel()))
+    return _encode(vector[None, :], _BODY_DIM)[0]
+
+
+def _decode(descriptor):
+    if (
+        not isinstance(descriptor, dict)
+        or descriptor.keys() != {"v", "p", "w", "c"}
+        or type(descriptor["v"]) is not int
+        or descriptor["v"] != _VERSION
+        or type(descriptor["p"]) is not str
+        or len(descriptor["p"]) != 14 * _GLYPH_DIM
+        or type(descriptor["c"]) is not str
+        or len(descriptor["c"]) != 2 * _BODY_DIM
+        or type(descriptor["w"]) is not list
+        or len(descriptor["w"]) != 7
+        or not all(type(n) is int and 5 <= n <= 108 for n in descriptor["w"])
+    ):
+        raise ValueError(_INVALID)
+    try:
+        glyphs = np.frombuffer(bytes.fromhex(descriptor["p"]), np.int8).reshape(
+            7, _GLYPH_DIM
+        )
+        body = np.frombuffer(bytes.fromhex(descriptor["c"]), np.int8).reshape(_BODY_DIM)
+    except ValueError:
+        raise ValueError(_INVALID) from None
+    if not (
+        np.all(np.abs(np.linalg.norm(glyphs, axis=1) - 120) < 4)
+        and abs(np.linalg.norm(body) - 120) < 5
+    ):
+        raise ValueError(_INVALID)
+    return glyphs, np.array(descriptor["w"], dtype=np.int16), body
+
+
+def validate_descriptor(descriptor):
+    """Raise ValueError on invalid persisted enrollment data."""
+    _decode(descriptor)
+
+
+def enroll(gray, box):
+    """Fit a marked plate. Never include a pixel crop or text in the result."""
+    area = _rect(gray, box)
+    x1, y1, x2, y2 = area
+    w, h = x2 - x1, y2 - y1
+    if not _MIN_WIDTH <= w <= _MAX_WIDTH * 1.1 or not 20 <= h <= 390:
+        raise ValueError(_ENROLL)
+    for candidate, plate in _candidates(gray, area):
+        if (
+            candidate[2] - candidate[0] < 0.88 * w
+            or candidate[3] - candidate[1] < 0.74 * h
+        ):
+            continue
+        try:
+            glyphs, widths = _glyphs(plate)
+            body = _vehicle(gray, candidate)
+        except ValueError:
+            continue
+        return {
+            "v": _VERSION,
+            "p": glyphs.tobytes().hex(),
+            "w": widths.tolist(),
+            "c": body.tobytes().hex(),
+        }
+    raise ValueError(_ENROLL)
+
+
+def _cosine(a, b):
+    left, right = a.astype(np.float32), b.astype(np.float32)
+    return np.sum(left * right, axis=-1) / (
+        np.linalg.norm(left, axis=-1) * np.linalg.norm(right, axis=-1)
+    )
+
+
+def _same_plate(scores, width_delta):
+    return (
+        (np.min(scores, axis=-1) >= 0.93)
+        & (np.mean(scores, axis=-1) >= 0.96)
+        & (np.max(np.abs(width_delta), axis=-1) <= 12)
+    )
+
+
+def _references(references):
+    if not isinstance(references, Mapping) or not 1 <= len(references) <= _LIMIT:
+        raise ValueError(_INVALID)
+    decoded = []
+    for alias, sides in references.items():
+        if (
+            alias not in _ALIASES
+            or not isinstance(sides, Mapping)
+            or set(sides) != {"front", "rear"}
+        ):
+            raise ValueError(_INVALID)
+        front, rear = _decode(sides["front"]), _decode(sides["rear"])
+        if _cosine(front[2], rear[2]) > 0.90:
+            raise ValueError(_INVALID)
+        decoded.extend((front, rear))
+    glyphs, widths, bodies = (np.stack(v) for v in zip(*decoded, strict=True))
+    glyphs = glyphs.astype(np.float32)
+    glyphs /= np.linalg.norm(glyphs, axis=-1, keepdims=True)
+    # Each row may match exactly itself and the other view of that alias.
+    scores = np.einsum("ijk,ljk->ilj", glyphs, glyphs)
+    grouped = _same_plate(scores, widths[:, None] - widths[None, :])
+    groups = np.arange(len(decoded)) // 2
+    if not np.array_equal(grouped, groups[:, None] == groups[None, :]):
+        raise ValueError(_INVALID)
+    return tuple(references), glyphs, widths, bodies
+
+
+def validate_references(references):
+    """Reject inconsistent views and duplicate identities before monitoring."""
+    _references(references)
+
+
+def match(gray, region, references):
+    """Return one unambiguous vehicle, view and normalized plate box or None."""
+    try:
+        area = _rect(gray, region)
+        aliases, glyphs, widths, bodies = _references(references)
+        result = None
+        for box, crop in _candidates(gray, area):
+            try:
+                plate, width = _glyphs(crop)
+            except ValueError:
+                continue
+            recognised = _same_plate(_cosine(plate, glyphs), widths - width)
+            matches = np.flatnonzero(recognised.reshape(-1, 2).any(axis=1))
+            if len(matches) != 1:
+                return None
+            vehicle = matches[0]
+            alias = aliases[vehicle]
+            scores = _cosine(_vehicle(gray, box), bodies[2 * vehicle : 2 * vehicle + 2])
+            if max(scores) < 0.88 or abs(scores[0] - scores[1]) < 0.12:
+                return None
+            index = int(scores[1] > scores[0])
+            if not recognised[2 * vehicle + index]:
+                return None
+            side = ("front", "rear")[index]
+            if result is not None and (
+                (alias, side) != result[:2]
+                or max(abs(a - b) for a, b in zip(result[2], box, strict=True)) > 3
+            ):
+                return None
+            result = (alias, side, box)
+        if result:
+            alias, side, box = result
+            h, w = gray.shape
+            return alias, side, (box[0] / w, box[1] / h, box[2] / w, box[3] / h)
+    except ValueError:
+        return None
+    return None

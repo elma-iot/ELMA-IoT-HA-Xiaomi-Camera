@@ -1,5 +1,6 @@
 """Pair the owner once, then bind explicitly selected cameras on the LAN."""
 
+import re
 import threading
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ from .const import (
     VERIFIED_PROFILES,
 )
 from .lan import ProbeError, async_probe, validate_host
+from .models import MODEL_700SA
 from .storage import SessionStore, StorageError, account_id, consume_import
 from .wire import cloud
 from .wire.consumer import REGIONS
@@ -39,6 +41,35 @@ _SERVERS = {
     "tw": "Taiwan",
     "us": "United States",
 }
+_PLATES = "plate_monitoring"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_VEHICLES = frozenset(f"vehicle_{number}" for number in range(1, 17))
+_SIDES = {
+    "off": "Off",
+    "front": "Front reference view",
+    "rear": "Rear reference view",
+    "either": "Front or rear reference view",
+}
+
+
+async def _profile_info(hass, cam):
+    """Only a digest and numbered, non-identifying aliases enter the flow."""
+    from .plate_profiles import async_profile_info
+
+    try:
+        digest, aliases = await async_profile_info(hass, cam)
+    except (OSError, ValueError):
+        return None
+    if (
+        type(digest) is not str
+        or not _SHA256.fullmatch(digest)
+        or type(aliases) is not list
+        or not 1 <= len(aliases) <= len(_VEHICLES)
+        or not all(type(alias) is str and alias in _VEHICLES for alias in aliases)
+        or len(set(aliases)) != len(aliases)
+    ):
+        return None
+    return digest, tuple(aliases)
 
 
 class ElmaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -342,6 +373,18 @@ class ElmaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         except (StorageError, OSError):
             return self.async_abort(reason="storage_failed")
         if self._current:
+            if _PLATES in self._current.options:
+                # A camera omitted during reconfiguration must not resume a
+                # background reader if it is ever enrolled again.
+                options = dict(self._current.options)
+                selected = options.pop(_PLATES)
+                if isinstance(selected, dict):
+                    retained = {k: v for k, v in selected.items() if k in ids}
+                    if retained:
+                        options[_PLATES] = retained
+                return self.async_update_reload_and_abort(
+                    self._current, data=data, options=options
+                )
             return self.async_update_reload_and_abort(self._current, data=data)
         return self.async_create_entry(
             title=TITLE, data=data, options={"auto_add": auto_add}
@@ -354,26 +397,191 @@ class ElmaConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class ElmaOptions(config_entries.OptionsFlowWithReload):
-    """Only saving preferences should reload this integration."""
+    """Only saving camera settings should reload this integration."""
 
     _review = None
     _checking = False
     _previous = None
     _automatic = None
+    _vehicle_admin = None
+    _vehicle_target = None
+    _vehicle_pending = False
 
     async def async_step_init(self, user_input=None):
         # The menu schema also accepts an empty submission. Never save it as options.
-        if not user_input and updates.admin_id():
+        if not user_input and (user_id := updates.admin_id()):
+            menu = [
+                "preferences",
+                "check_updates",
+                "previous_versions",
+                "automatic_updates",
+            ]
+            if self._vehicle_cameras():
+                self._vehicle_admin = user_id
+                menu.insert(1, "vehicle_arrivals")
             return self.async_show_menu(
                 step_id="init",
-                menu_options=[
-                    "preferences",
-                    "check_updates",
-                    "previous_versions",
-                    "automatic_updates",
-                ],
+                menu_options=menu,
             )
         return await self.async_step_preferences(user_input or None)
+
+    def _vehicle_cameras(self):
+        """Only a current CW700S binding can receive an explicit opt-in."""
+        entry = self.config_entry
+        if "account" not in getattr(entry, "data", {}):
+            return {}
+        return {
+            cam.identity: cam
+            for cam in getattr(getattr(entry, "runtime_data", None), "cameras", ())
+            if cam.peer.model == MODEL_700SA
+            and type(cam.identity) is str
+            and _SHA256.fullmatch(cam.identity)
+        }
+
+    async def async_step_vehicle_arrivals(self, user_input=None):
+        """Read only the profile for the explicitly selected camera."""
+        if not self._vehicle_admin or updates.admin_id() != self._vehicle_admin:
+            return self.async_abort(reason="update_admin_required")
+        cameras = self._vehicle_cameras()
+        if not cameras:
+            return self.async_abort(reason="vehicle_changed")
+        if user_input is None or self._vehicle_pending:
+            choices = [
+                {"label": cam.name, "value": key} for key, cam in cameras.items()
+            ]
+            return self.async_show_form(
+                step_id="vehicle_arrivals",
+                data_schema=vol.Schema(
+                    {
+                        vol.Required("camera"): selector.SelectSelector(
+                            selector.SelectSelectorConfig(
+                                options=choices,
+                                mode=selector.SelectSelectorMode.DROPDOWN,
+                                custom_value=False,
+                            )
+                        )
+                    }
+                ),
+            )
+        key = user_input.get("camera")
+        if type(key) is not str or key not in cameras:
+            return self.async_abort(reason="vehicle_changed")
+        cam = cameras[key]
+        self._vehicle_pending = True
+        try:
+            info = await _profile_info(self.hass, cam)
+        finally:
+            self._vehicle_pending = False
+        self._vehicle_target = (key, cam, info)
+        return await self.async_step_vehicle_arrival_mode()
+
+    def _save_vehicle(self, key, selection):
+        """Update just this identity and never save a disabled placeholder."""
+        self._vehicle_target = None
+        data = dict(self.config_entry.options)
+        selected = dict(data.get(_PLATES, {}))
+        if selection is None:
+            selected.pop(key, None)
+        else:
+            selected[key] = selection
+        if selected:
+            data[_PLATES] = selected
+        else:
+            data.pop(_PLATES, None)
+        return self.async_create_entry(data=data)
+
+    async def async_step_vehicle_arrival_mode(self, user_input=None):
+        """Confirm background operation and pin the calibrated private profile."""
+        if not self._vehicle_admin or updates.admin_id() != self._vehicle_admin:
+            return self.async_abort(reason="update_admin_required")
+        if not self._vehicle_target:
+            return self.async_abort(reason="vehicle_changed")
+        target = self._vehicle_target
+        key, cam, info = target
+        if self._vehicle_cameras().get(key) is not cam:
+            return self.async_abort(reason="vehicle_changed")
+        settings = self.config_entry.options.get(_PLATES, {})
+        if not isinstance(settings, dict):
+            return self.async_abort(reason="vehicle_changed")
+        saved = settings.get(key, {})
+        if not isinstance(saved, dict):
+            saved = {}
+        side = saved.get("side")
+        aliases = info[1] if info else ()
+        previous = saved.get("vehicles", aliases)
+        vehicles = [
+            v for v in aliases if isinstance(previous, (list, tuple)) and v in previous
+        ]
+        errors = {} if info else {"base": "vehicle_profile"}
+        if user_input is not None:
+            side = user_input.get("side")
+            if type(side) is not str or side not in _SIDES:
+                return self.async_abort(reason="vehicle_changed")
+            if side == "off":
+                return self._save_vehicle(key, None)
+            if user_input.get("confirm") is not True:
+                errors["confirm"] = "vehicle_confirm"
+            if info:
+                chosen = user_input.get("vehicles")
+                if (
+                    type(chosen) is not list
+                    or not 1 <= len(chosen) <= len(aliases)
+                    or not all(v in aliases for v in chosen)
+                    or len(set(chosen)) != len(chosen)
+                ):
+                    errors["vehicles"] = "vehicle_selection"
+                    vehicles = []
+                else:
+                    vehicles = list(chosen)
+            if not errors:
+                from .plate_profiles import fixed_view
+
+                current = await _profile_info(self.hass, cam)
+                if updates.admin_id() != self._vehicle_admin:
+                    return self.async_abort(reason="update_admin_required")
+                if (
+                    self._vehicle_target is not target
+                    or self._vehicle_cameras().get(key) is not cam
+                    or self.config_entry.options.get(_PLATES, {}) != settings
+                ):
+                    return self.async_abort(reason="vehicle_changed")
+                if current is None:
+                    errors["base"] = "vehicle_profile"
+                elif current != info:
+                    return self.async_abort(reason="vehicle_changed")
+                elif not fixed_view(cam):
+                    errors["base"] = "vehicle_fixed_view"
+                else:
+                    return self._save_vehicle(
+                        key,
+                        {"side": side, "profile": current[0], "vehicles": vehicles},
+                    )
+        fields = {
+            vol.Required(
+                "side", default=side if type(side) is str and side in _SIDES else "off"
+            ): vol.In(_SIDES)
+        }
+        if aliases:
+            fields[vol.Optional("vehicles", default=vehicles)] = (
+                selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=list(aliases),
+                        multiple=True,
+                        mode=selector.SelectSelectorMode.DROPDOWN,
+                        custom_value=False,
+                    )
+                )
+            )
+        fields[vol.Required("confirm", default=False)] = bool
+        return self.async_show_form(
+            step_id="vehicle_arrival_mode",
+            description_placeholders={
+                "camera": cam.name,
+                "profile": "/elma-vehicle-arrivals",
+            },
+            data_schema=vol.Schema(fields),
+            errors=errors,
+        )
 
     async def async_step_check_updates(self, user_input=None):
         """Run the public metadata lookup only on explicit administrator selection."""
@@ -547,7 +755,11 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
 
     async def async_step_preferences(self, user_input=None):
         if user_input is not None:
-            return self.async_create_entry(data=user_input)
+            # This form neither grants nor revokes background video permission.
+            entry = self.hass.config_entries.async_get_entry(self.handler)
+            data = dict(getattr(entry, "options", {}))
+            data.update({k: v for k, v in user_input.items() if k != _PLATES})
+            return self.async_create_entry(data=data)
         entry = self.config_entry
 
         def option(name, default):
