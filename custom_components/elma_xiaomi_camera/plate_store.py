@@ -18,7 +18,21 @@ from .const import DOMAIN
 from .plate_profiles import LIMIT, camera_number, validate_profile
 
 _LOCKS = f"{DOMAIN}.plate_locks"
+_EDITING = f"{DOMAIN}.plate_editing"
 _INVALID = "Vehicle calibration unavailable, invalid or changed"
+
+
+@asynccontextmanager
+async def edit_guard(hass, identity):
+    """Do not queue a calibration edit behind a pending activation or vice versa."""
+    busy = hass.data.setdefault(_EDITING, set())
+    if identity in busy:
+        raise ValueError(_INVALID)
+    busy.add(identity)
+    try:
+        yield
+    finally:
+        busy.discard(identity)
 
 
 @asynccontextmanager

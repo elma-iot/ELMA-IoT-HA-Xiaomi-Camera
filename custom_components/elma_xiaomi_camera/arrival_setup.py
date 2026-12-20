@@ -6,6 +6,7 @@ import asyncio
 import json
 import re
 import secrets
+import time
 from contextvars import Context
 from dataclasses import dataclass, field
 from functools import partial
@@ -36,6 +37,8 @@ _DRAFT_TTL = 900
 _HEADERS = {"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"}
 _ACTIONS = {
     "list": set(),
+    "status": {"camera"},
+    "prepare": {"confirm"},
     "open": {"camera"},
     "capture": set(),
     "upload": {"image"},
@@ -84,15 +87,34 @@ def _monitoring(entry, cam):
     return not isinstance(selected, dict) or cam.identity in selected
 
 
-def _resolve(hass, user, eid):
+def _status(eid, entry, cam):
+    reasons, can_prepare = plate_profiles.view_status(cam)
+    monitoring = _monitoring(entry, cam)
+    return {
+        "id": eid,
+        "name": cam.name,
+        "quality": cam.hub.quality,
+        "monitoring": monitoring,
+        "fixed": not reasons,
+        "reasons": reasons,
+        "can_prepare": can_prepare and not monitoring,
+    }
+
+
+def _selected(hass, user, eid):
     for candidate, entry, cam in _eligible(hass, user):
         if candidate == eid:
-            if _monitoring(entry, cam):
-                raise SetupError(
-                    "Turn off Vehicle arrivals for this camera in Configure before editing."
-                )
-            return cam
+            return entry, cam
     raise SetupError("Camera unavailable. Refresh the camera list.")
+
+
+def _resolve(hass, user, eid):
+    entry, cam = _selected(hass, user, eid)
+    if _monitoring(entry, cam):
+        raise SetupError(
+            "Turn off Vehicle arrivals for this camera in Configure before editing."
+        )
+    return cam
 
 
 def _validate(data):
@@ -102,7 +124,11 @@ def _validate(data):
         or action not in _ACTIONS
     ):
         raise SetupError("Unknown setup operation.")
-    keys = {"action"} if action in ("list", "open") else {"action", "draft"}
+    keys = {"action"} if action in ("list", "open", "status") else {"action", "draft"}
+    if action == "status" and data.get("refresh") is True:
+        keys.add("refresh")
+    if action == "prepare" and data.get("confirm") is not True:
+        raise SetupError("Confirm fixed view setup first.")
     if set(data) != keys | _ACTIONS[action]:
         raise SetupError("Invalid setup request.")
     if "vehicle" in data and (
@@ -239,21 +265,55 @@ class ArrivalView(HomeAssistantView):
         ):
             raise SetupError("Camera settings changed. Open the camera again.")
 
+    async def _prepare(self, hass, user, d):
+        def authorized():
+            try:
+                self._current(hass, user, d)
+            except SetupError:
+                return False
+            return True
+
+        try:
+            async with plate_store.edit_guard(hass, d.cam.identity):
+                success = await plate_profiles.async_prepare(d.cam, authorized)
+        except ValueError as exc:
+            raise SetupError(
+                "Another setup change is in progress. Check again shortly."
+            ) from exc
+        self._current(hass, user, d)
+        if not success:
+            raise SetupError(
+                "Fixed view was not confirmed. Some settings may already be off. Refresh to check the camera."
+            )
+        return _status(d.eid, *_selected(hass, user, d.eid))
+
     async def _dispatch(self, hass, user, owner, data):
         action = _validate(data)
         if action == "list":
             return {
                 "cameras": [
-                    {
-                        "id": eid,
-                        "name": cam.name,
-                        "fixed": plate_profiles.fixed_view(cam),
-                        "monitoring": _monitoring(entry, cam),
-                        "quality": cam.hub.quality,
-                    }
+                    _status(eid, entry, cam)
                     for eid, entry, cam in _eligible(hass, user)
                 ]
             }
+        if action == "status":
+            eid = data["camera"]
+            entry, cam = _selected(hass, user, eid)
+            controls = cam.controls
+            # Automatic status checks consult the coordinator only. Coalesce
+            # explicit device refreshes across tabs and signed-in admins.
+            if (
+                data.get("refresh") is True
+                and controls is not None
+                and not controls.pending_view_changes
+                and not controls.preparing_view
+                and time.monotonic() >= controls.next_view_refresh
+            ):
+                controls.next_view_refresh = time.monotonic() + 15
+                await controls.async_refresh()
+                if _selected(hass, user, eid)[1] is not cam:
+                    raise SetupError("Camera changed. Refresh the camera list.")
+            return _status(eid, entry, cam)
         d = self._drafts.get(owner)
         if action == "open":
             if d is None and len(self._drafts) >= 4:
@@ -292,6 +352,8 @@ class ArrivalView(HomeAssistantView):
         d.expiry = asyncio.get_running_loop().call_later(
             _DRAFT_TTL, self._drop, d, context=Context()
         )
+        if action == "prepare":
+            return await self._prepare(hass, user, d)
         if action in ("capture", "upload"):
             d.clear_photo()
             try:
@@ -349,7 +411,10 @@ class ArrivalView(HomeAssistantView):
                 "vehicles": d.vehicles,
             }
             try:
-                digest = await plate_store.async_save(hass, d.cam, profile, d.digest)
+                async with plate_store.edit_guard(hass, d.cam.identity):
+                    digest = await plate_store.async_save(
+                        hass, d.cam, profile, d.digest
+                    )
             except (OSError, ValueError) as exc:
                 raise SetupError(
                     "Save failed. Check storage or reopen the latest calibration."
@@ -360,7 +425,8 @@ class ArrivalView(HomeAssistantView):
         elif action == "delete":
             if d.digest is not None:
                 try:
-                    await plate_store.async_delete(hass, d.cam, d.digest)
+                    async with plate_store.edit_guard(hass, d.cam.identity):
+                        await plate_store.async_delete(hass, d.cam, d.digest)
                 except (OSError, ValueError) as exc:
                     raise SetupError(
                         "Delete failed. Reopen the camera and check its calibration."

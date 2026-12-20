@@ -89,11 +89,11 @@
       },
       "vehicle_arrival_mode": {
         "title": "Vehicle arrivals for {camera}",
-        "description": "Keep the camera in a fixed position. Use [Vehicle arrivals]({profile}) to mark the lane, register both views of each vehicle and save. Return here to select the direction and known vehicles. Choose Off before editing a saved calibration.\n\nMonitoring keeps video running when the dashboard is closed. Home Assistant matches locally and renews video grants through Xiaomi. Use events for notifications only. Saving changes briefly interrupts camera streams.",
+        "description": "Use [Vehicle arrivals]({profile}) to mark the lane and register both views of each vehicle. Select the arrival direction and known vehicles here. Choose Off before editing the calibration.\n\nWhen you enable monitoring, Home Assistant turns off Motion tracking, Human tracking, Cruise and AI frame to keep the view fixed. Detection settings stay unchanged. Any settings turned off stay off even if setup fails or you later stop monitoring.\n\nVideo continues when the dashboard is closed. Home Assistant matches locally and renews video grants through Xiaomi. Use events for notifications only. Saving briefly interrupts camera streams.",
         "data": {
           "side": "Plate reference view on arrival",
           "vehicles": "Enrolled vehicles to match",
-          "confirm": "Enable background video monitoring for this camera"
+          "confirm": "Allow background video monitoring and turn off automatic camera movement"
         }
       },
       "previous_versions": {
@@ -144,8 +144,9 @@
       }
     },
     "error": {
-      "vehicle_confirm": "Check the box to allow background video monitoring or choose Off.",
-      "vehicle_fixed_view": "Enable the camera and turn off Motion tracking, Human tracking, Cruise and AI frame. Wait for the camera settings to refresh, then confirm again.",
+      "vehicle_confirm": "Confirm background video monitoring and automatic movement changes, or choose Off.",
+      "vehicle_busy": "Another setup request is running for this camera. Wait for it to finish, then review the settings and confirm again.",
+      "vehicle_fixed_view": "Could not verify a fixed view. Make sure the camera is enabled and connected. Open Vehicle arrivals to check Motion tracking, Human tracking, Cruise and AI frame. Any settings already turned off remain off.",
       "vehicle_selection": "Select at least one enrolled vehicle.",
       "vehicle_profile": "No usable calibration. Open Vehicle arrivals in the Home Assistant sidebar, save the lane and both vehicle views, then reopen Configure. Choose Off before editing a saved calibration."
     },

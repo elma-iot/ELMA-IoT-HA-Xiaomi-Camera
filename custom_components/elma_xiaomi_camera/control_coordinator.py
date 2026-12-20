@@ -50,6 +50,8 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
         self.identity = cam.identity
         self._entry = entry
         self.pending_view_changes = 0
+        self.preparing_view = False
+        self.next_view_refresh = 0.0
         self.device = camera_device(cam)
 
     async def _async_update_data(self) -> dict[str, Value]:
@@ -79,6 +81,8 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
         ):
             raise HomeAssistantError("Camera setting unavailable or invalid")
         affects_view = prop.name in AUTO_MOVEMENT or prop.name == "camera_enabled"
+        if affects_view and self.preparing_view:
+            raise HomeAssistantError("Fixed view setup is still in progress.")
         if affects_view:
             self.pending_view_changes += 1
             self.async_update_listeners()
@@ -98,6 +102,40 @@ class ControlCoordinator(DataUpdateCoordinator[dict[str, Value]]):
             if affects_view:
                 self.pending_view_changes -= 1
         self.async_set_updated_data(verified)
+
+    async def async_prepare_fixed_view(self, authorize) -> bool:
+        """One confirmed preparation. Do not switch on a camera or restore movement."""
+        if (
+            self.preparing_view
+            or self.pending_view_changes
+            or not self.last_update_success
+            or not self.data_or_none
+            or not authorize()
+        ):
+            return False
+        self.preparing_view = True
+        verified = None
+        self.async_update_listeners()
+        try:
+            async with asyncio.timeout(35):
+                verified = await self.client.prepare_fixed_view(authorize)
+        except (*_ERRORS, asyncio.CancelledError) as exc:
+            # A write may have landed before a timeout. Discard old movement
+            # readings rather than allowing stale evidence to start monitoring.
+            self.data = {
+                key: value
+                for key, value in (self.data_or_none or {}).items()
+                if key not in AUTO_MOVEMENT
+            }
+            if isinstance(exc, asyncio.CancelledError):
+                raise
+            return False
+        finally:
+            self.preparing_view = False
+            if verified is None:
+                self.async_update_listeners()
+        self.async_set_updated_data(verified)
+        return True
 
 
 async def async_create(

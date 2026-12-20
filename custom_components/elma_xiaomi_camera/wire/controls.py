@@ -10,6 +10,12 @@ from typing import Protocol
 MODEL = "isa.camera.700sa"
 MODEL_029A02 = "chuangmi.camera.029a02"
 MODEL_C01A01 = "xiaomi.camera.c01a01"
+MOVEMENT_SETTINGS = (
+    "cruise_enabled",
+    "motion_tracking_enabled",
+    "human_tracking_enabled",
+    "ai_frame_enabled",
+)
 _BATCH = 10
 _GET = "get_properties"
 _SET = "set_properties"
@@ -320,6 +326,53 @@ class CameraControls:
     def siren_pending(self) -> bool:
         """True from the first attempt to sound until a confirmed stop."""
         return self._siren_pending
+
+    async def prepare_fixed_view(
+        self, authorize: Callable[[], bool]
+    ) -> dict[str, Value]:
+        """Disable only verified automatic movement modes, once per active switch."""
+        if self._model != MODEL or not authorize():
+            raise PropertyError("fixed_view_unavailable")
+        async with self._lock:
+            names = ("model", "camera_enabled", *MOVEMENT_SETTINGS)
+            props = tuple(self._by_name[key] for key in names)
+
+            async def read_view():
+                for key in names:
+                    self._verified.pop(key, None)
+                current = await self._read(props)
+                if current.get("model") != MODEL:
+                    raise PropertyError("model_unverified")
+                self._verified.update(current)
+                return current
+
+            if not authorize():
+                raise PropertyError("fixed_view_unavailable")
+            snapshot = await read_view()
+            remaining = {key for key in MOVEMENT_SETTINGS if snapshot.get(key) is True}
+            while snapshot.get("camera_enabled") is True and all(
+                type(snapshot.get(key)) is bool for key in MOVEMENT_SETTINGS
+            ):
+                active = [key for key in MOVEMENT_SETTINGS if snapshot[key]]
+                # Accept modes turning off together. Stop if another controller
+                # turns a mode on, including one we already switched off.
+                if not active or not remaining.issuperset(active):
+                    break
+                name = active[0]
+                if not authorize():
+                    break
+                prop = self._by_name[name]
+                self._verified.pop(name, None)
+                remaining = set(active[1:])
+                reply = await self._request(
+                    _SET, {"params": [self._row(prop) | {"value": False}]}
+                )
+                if prop not in self._correlate(reply, (prop,)):
+                    raise PropertyError("write_rejected")
+                snapshot = await read_view()
+                if snapshot.get(name) is not False:
+                    break
+            return self._verified.copy()
 
     async def _alarm_read(self) -> bool:
         value = (await self._read((_SIREN,))).get(_SIREN.name)

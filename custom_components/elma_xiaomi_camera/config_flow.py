@@ -3,6 +3,7 @@
 import re
 import threading
 import time
+from copy import deepcopy
 from pathlib import Path
 
 import probatio as vol
@@ -407,6 +408,12 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
     _vehicle_target = None
     _vehicle_pending = False
 
+    @callback
+    def async_remove(self):
+        """Closing the options flow revokes approval for further camera changes."""
+        self._vehicle_admin = self._vehicle_target = None
+        self._vehicle_pending = False
+
     async def async_step_init(self, user_input=None):
         # The menu schema also accepts an empty submission. Never save it as options.
         if not user_input and (user_id := updates.admin_id()):
@@ -467,13 +474,73 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
         if type(key) is not str or key not in cameras:
             return self.async_abort(reason="vehicle_changed")
         cam = cameras[key]
+        entry = self.config_entry
+        options = deepcopy(dict(entry.options))
         self._vehicle_pending = True
         try:
             info = await _profile_info(self.hass, cam)
         finally:
             self._vehicle_pending = False
-        self._vehicle_target = (key, cam, info)
+        self._vehicle_target = (key, cam, info, entry, options)
         return await self.async_step_vehicle_arrival_mode()
+
+    def _vehicle_current(self, target):
+        key, cam, _, entry, options = target
+        return (
+            self._vehicle_target is target
+            and self.hass.config_entries.async_get_entry(self.handler) is entry
+            and entry.options == options
+            and self._vehicle_cameras().get(key) is cam
+        )
+
+    async def _prepare_vehicle(self, target, submitted, side, vehicles):
+        """Revalidate consent before each camera change and before activation."""
+        from . import plate_profiles, plate_store
+
+        key, cam, info, entry, _ = target
+        admin = self._vehicle_admin
+        controls = getattr(cam, "controls", None)
+        approval = self._vehicle_pending = object()
+
+        def authorize():
+            return (
+                self._vehicle_pending is approval
+                and self._vehicle_admin == admin == updates.admin_id()
+                and self._vehicle_current(target)
+                and entry.state is config_entries.ConfigEntryState.LOADED
+                and entry.disabled_by is None
+                and getattr(cam, "controls", None) is controls
+                and submitted.get("confirm") is True
+                and submitted.get("side") == side
+                and submitted.get("vehicles") == vehicles
+            )
+
+        try:
+            async with plate_store.edit_guard(self.hass, key):
+                current = await _profile_info(self.hass, cam)
+                if not authorize():
+                    return "vehicle_changed"
+                if current is None:
+                    return "vehicle_profile"
+                if current != info:
+                    return "vehicle_changed"
+                # A previously fixed view may have changed in Xiaomi Home.
+                prepared = await plate_profiles.async_prepare(cam, authorize)
+                if not authorize():
+                    return "vehicle_changed"
+                if prepared is not True:
+                    return "vehicle_fixed_view"
+                if await _profile_info(self.hass, cam) != info:
+                    return "vehicle_changed"
+            if not authorize():
+                return "vehicle_changed"
+            if not plate_profiles.fixed_view(cam):
+                return "vehicle_fixed_view"
+        except ValueError:
+            return "vehicle_busy"
+        finally:
+            self._vehicle_pending = False
+        return None
 
     def _save_vehicle(self, key, selection):
         """Update just this identity and never save a disabled placeholder."""
@@ -494,13 +561,13 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
         """Confirm background operation and pin the calibrated private profile."""
         if not self._vehicle_admin or updates.admin_id() != self._vehicle_admin:
             return self.async_abort(reason="update_admin_required")
-        if not self._vehicle_target:
+        if not self._vehicle_target or self._vehicle_pending:
             return self.async_abort(reason="vehicle_changed")
         target = self._vehicle_target
-        key, cam, info = target
-        if self._vehicle_cameras().get(key) is not cam:
+        key, cam, info, _, options = target
+        if not self._vehicle_current(target):
             return self.async_abort(reason="vehicle_changed")
-        settings = self.config_entry.options.get(_PLATES, {})
+        settings = options.get(_PLATES, {})
         if not isinstance(settings, dict):
             return self.async_abort(reason="vehicle_changed")
         saved = settings.get(key, {})
@@ -526,7 +593,7 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
                 if (
                     type(chosen) is not list
                     or not 1 <= len(chosen) <= len(aliases)
-                    or not all(v in aliases for v in chosen)
+                    or not all(type(v) is str and v in aliases for v in chosen)
                     or len(set(chosen)) != len(chosen)
                 ):
                     errors["vehicles"] = "vehicle_selection"
@@ -534,27 +601,17 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
                 else:
                     vehicles = list(chosen)
             if not errors:
-                from .plate_profiles import fixed_view
-
-                current = await _profile_info(self.hass, cam)
+                error = await self._prepare_vehicle(target, user_input, side, vehicles)
                 if updates.admin_id() != self._vehicle_admin:
                     return self.async_abort(reason="update_admin_required")
-                if (
-                    self._vehicle_target is not target
-                    or self._vehicle_cameras().get(key) is not cam
-                    or self.config_entry.options.get(_PLATES, {}) != settings
-                ):
+                if error == "vehicle_changed" or not self._vehicle_current(target):
                     return self.async_abort(reason="vehicle_changed")
-                if current is None:
-                    errors["base"] = "vehicle_profile"
-                elif current != info:
-                    return self.async_abort(reason="vehicle_changed")
-                elif not fixed_view(cam):
-                    errors["base"] = "vehicle_fixed_view"
+                if error:
+                    errors["base"] = error
                 else:
                     return self._save_vehicle(
                         key,
-                        {"side": side, "profile": current[0], "vehicles": vehicles},
+                        {"side": side, "profile": info[0], "vehicles": vehicles},
                     )
         fields = {
             vol.Required(

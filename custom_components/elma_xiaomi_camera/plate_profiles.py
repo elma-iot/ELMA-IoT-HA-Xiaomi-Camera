@@ -9,35 +9,93 @@ import re
 import stat
 from pathlib import Path
 
+from .models import MODEL_700SA
 from .plate_approach import Approach
+from .wire.controls import MOVEMENT_SETTINGS
 
 FOLDER = "elma_xiaomi_camera_plates"
 LIMIT = 128 * 1024
-AUTO_MOVEMENT = frozenset(
-    {
-        "motion_tracking_enabled",
-        "human_tracking_enabled",
-        "cruise_enabled",
-        "ai_frame_enabled",
-    }
-)
+AUTO_MOVEMENT = frozenset(MOVEMENT_SETTINGS)
+_LABELS = {
+    "motion_tracking_enabled": "Motion tracking",
+    "human_tracking_enabled": "Human tracking",
+    "cruise_enabled": "Pan and tilt cruise",
+    "ai_frame_enabled": "AI frame",
+}
 _INVALID = "Vehicle calibration unavailable or invalid"
 
 
-def fixed_view(cam):
-    """Never change a camera setting or use a stale failed property poll."""
+def view_status(cam):
+    """Explain only confirmed blockers. Never equate an unknown value with off."""
     controls = getattr(cam, "controls", None)
     if (
         controls is None
         or controls.last_update_success is not True
-        or getattr(controls, "pending_view_changes", 0)
+        or not controls.data
+    ):
+        return ["Camera settings are unavailable. Refresh to check again."], False
+    if getattr(controls, "pending_view_changes", 0) or getattr(
+        controls, "preparing_view", False
+    ):
+        return ["Checking camera settings…"], False
+    data = controls.data
+    if data.get("camera_enabled") is False:
+        return ["Camera is off. Enable the camera yourself to continue."], False
+    if data.get("camera_enabled") is not True:
+        return ["Camera power is unconfirmed. Refresh to check again."], False
+    missing = [
+        label for key, label in _LABELS.items() if type(data.get(key)) is not bool
+    ]
+    active = [
+        f"{label} is on." for key, label in _LABELS.items() if data.get(key) is True
+    ]
+    if missing:
+        return [
+            *active,
+            "Settings unavailable for "
+            + ", ".join(missing)
+            + ". Refresh to check again.",
+        ], False
+    return active, bool(active)
+
+
+def fixed_view(cam):
+    """The hot path runs on every video frame and does no I/O."""
+    controls = getattr(cam, "controls", None)
+    return bool(
+        controls is not None
+        and controls.last_update_success is True
+        and not getattr(controls, "pending_view_changes", 0)
+        and not getattr(controls, "preparing_view", False)
+        and controls.data
+        and controls.data.get("camera_enabled") is True
+        and all(controls.data.get(key) is False for key in AUTO_MOVEMENT)
+    )
+
+
+async def async_prepare(cam, authorize):
+    """Prepare after explicit confirmation, never on a list, reload or background poll."""
+    controls = getattr(cam, "controls", None)
+    if (
+        controls is None
+        or cam.peer.model != MODEL_700SA
+        or controls.identity != cam.identity
     ):
         return False
-    data = controls.data
+
+    def allowed():
+        return (
+            cam.controls is controls
+            and controls.identity == cam.identity
+            and cam.peer.model == MODEL_700SA
+            and authorize() is True
+        )
+
     return bool(
-        data
-        and data.get("camera_enabled") is True
-        and all(data.get(name) is False for name in AUTO_MOVEMENT)
+        allowed()
+        and await controls.async_prepare_fixed_view(allowed)
+        and allowed()
+        and fixed_view(cam)
     )
 
 

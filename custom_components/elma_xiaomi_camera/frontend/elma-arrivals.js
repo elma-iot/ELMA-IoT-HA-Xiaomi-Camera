@@ -76,7 +76,11 @@ const template = `
   .message,#warning{border-radius:12px;padding:14px 16px;margin-bottom:16px;
     background:var(--tint);border:1px solid var(--line);overflow-wrap:anywhere}
   .message[data-error=true]{border-color:var(--error-color,#c84a4a)}
-  #warning{border-color:var(--warning-color,#de9c22)}
+  #warning{border-color:var(--warning-color,#de9c22)} #warning>div{flex:1 1 245px}
+  #fixed{font-size:13px;color:var(--sub)} #fixed[data-ready=true]{color:var(--ok)}
+  #refresh[aria-busy=true] svg{animation:spin 1s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media(prefers-reduced-motion:reduce){#refresh[aria-busy=true] svg{animation:none}}
   #editor{scroll-margin-top:76px}#editor .row{gap:8px}
   #stage{position:relative;aspect-ratio:16/9;background:#121e2a;display:grid;place-items:center;overflow:hidden}
   #placeholder{color:#dae6f1;text-align:center;max-width:385px;padding:8px}
@@ -114,8 +118,16 @@ const template = `
     <select id="camera" aria-label="Camera" disabled></select>
     <button id="refresh" class="icon" aria-label="Refresh cameras" title="Refresh cameras">${icon("refresh")}</button>
     <span id="status"></span>
+    <span id="fixed" role="status" hidden></span>
+    <button id="reopen" hidden>Open calibration</button>
   </div>
-  <div id="warning" hidden></div>
+  <div id="warning" class="row spread" hidden>
+    <div>
+      <strong id="reasons" aria-live="polite"></strong>
+      <p id="automatic" hidden>Enabling monitoring in Configure also switches off active automatic movement modes. They stay off and may affect coverage.</p>
+    </div>
+    <button id="prepare" hidden>Set fixed view</button>
+  </div>
   <div class="message" id="notice" role="status" aria-live="polite" hidden></div>
   <div id="empty"><h2>Calibrate a fixed driveway view</h2>
     <p>Choose a CW700S to mark one lane and enroll vehicles. Images are processed by your Home Assistant. Monitoring stays off during setup.</p></div>
@@ -247,6 +259,9 @@ class ElmaArrivals extends HTMLElement {
   #dirty = false;
   #active = false;
   #lastCall = Promise.resolve();
+  #timer;
+  #reading;
+  #readiness;
   #cameras = [];
   #selected;
   #path;
@@ -256,7 +271,7 @@ class ElmaArrivals extends HTMLElement {
     super();
     this.attachShadow({mode:"open"}).innerHTML = template;
     const $ = this.#$;
-    for (const id of ["refresh","capture","check","save","remove","delete","use","lane","front","rear",
+    for (const id of ["refresh","prepare","reopen","capture","check","save","remove","delete","use","lane","front","rear",
       "choose","undo","pan","clear","minus","plus","fit","discard"]) {
       $(id).onclick = () => this.#click(id);
     }
@@ -316,8 +331,13 @@ class ElmaArrivals extends HTMLElement {
   }
   #navigation = () => location.pathname === this.#path ? this.#start() : this.#leave();
   #visibility = () => {
-    if (document.hidden) this.#wipe();
-    else this.#start();
+    if (document.hidden) {
+      this.#stopPolling();
+      this.#wipe();
+    } else {
+      this.#start();
+      this.#poll();
+    }
   };
   #start = () => {
     if (!this.isConnected || this.#active || this.#path !== location.pathname || document.hidden) return;
@@ -339,6 +359,8 @@ class ElmaArrivals extends HTMLElement {
   };
   #close() {
     ++this.#epoch;
+    this.#stopPolling();
+    this.#readiness = undefined;
     clearTimeout(this.#idle);
     const ha = this.#ha, id = this.#draft?.draft;
     if (id) this.#lastCall = this.#lastCall.then(()=>release(ha,id));
@@ -362,10 +384,11 @@ class ElmaArrivals extends HTMLElement {
     this.#cancel();
     this.#render();
   }
-  #message(text,error=false) {
+  #message(text,error=false,preparation=false) {
     const notice = this.#$("notice");
     notice.textContent = text;
     notice.dataset.error = String(error);
+    notice.dataset.preparation = String(preparation);
     notice.hidden = !text;
   }
   #discard() {
@@ -380,6 +403,7 @@ class ElmaArrivals extends HTMLElement {
     this.#message("");
     this.#selected = this.#cameras.find(cam=>cam.id === value);
     if (this.#selected && !this.#selected.monitoring) this.#request("open",{camera:value});
+    else this.#poll();
     this.#render();
   }
   #edit(mode) {
@@ -392,12 +416,25 @@ class ElmaArrivals extends HTMLElement {
     const $ = this.#$;
     if (!this.#active || this.#busy || !allowed(this.#ha) || $(id).disabled) return;
     if (id === "refresh") {
-      if (this.#discard()) { this.#close(); this.#request("list"); }
+      if (this.#selected) this.#poll(true);
+      else this.#request("list");
       return;
+    }
+    if (id === "reopen" && !this.#draft && this.#readiness?.monitoring === false) {
+      return this.#request("open",{camera:this.#selected.id});
     }
     if (!this.#draft) return;
     const vehicle = $("vehicle").value;
     switch(id) {
+      case "prepare": {
+        if (!this.#canPrepare()) return;
+        const question = "Set fixed view for " + this.#selected.name + "?\n\n" +
+          this.#readiness.reasons.join(" ") +
+          "\n\nELMA will check again and turn off only active modes among Motion tracking, Human tracking, Pan and tilt cruise and AI frame. " +
+          "These settings stay off and may affect coverage. ELMA will not move the camera, change detection settings or turn on the camera.";
+        if (confirm(question)) this.#request("prepare",{confirm:true});
+        return;
+      }
       case "discard": $("camera").value = ""; return this.#select("");
       case "front": case "rear": case "lane": return this.#edit(id);
       case "choose": return $("file").click();
@@ -420,8 +457,100 @@ class ElmaArrivals extends HTMLElement {
     }
   }
 
+  #stopPolling() {
+    clearTimeout(this.#timer);
+    this.#reading = undefined;
+  }
+  #canPrepare() {
+    const info = this.#readiness;
+    return !!this.#draft && !this.#selected.monitoring && info?.id === this.#selected.id &&
+      info.fixed === false && info.can_prepare === true && info.reasons.length > 0 &&
+      !this.#reading && !this.#busy && !document.hidden;
+  }
+  #renderReadiness() {
+    const $ = this.#$, cam = this.#selected, info = this.#readiness;
+    const refresh = $("refresh");
+    refresh.disabled = !this.#active || this.#busy || !!this.#reading;
+    refresh.title = cam ? "Recheck camera settings with Xiaomi" : "Refresh cameras";
+    refresh.setAttribute("aria-label",refresh.title);
+    refresh.setAttribute("aria-busy",String(!!this.#reading?.manual));
+    $("fixed").hidden = !cam;
+    const label = !cam ? "" : info?.fixed ? "Fixed view ready" :
+      info ? "Fixed view required" : info === null ? "Settings unavailable · retrying" : "Checking settings…";
+    if ($("fixed").textContent !== label) $("fixed").textContent = label;
+    $("fixed").dataset.ready = String(!!info?.fixed);
+    $("reopen").hidden = !!this.#draft || this.#busy || info?.monitoring !== false;
+    const reasons = info && !info.fixed ? info.reasons.join(" ") : "";
+    $("warning").hidden = !reasons;
+    if ($("reasons").textContent !== reasons) $("reasons").textContent = reasons;
+    const suggested = !!reasons && !!info.can_prepare && !info.monitoring;
+    $("automatic").hidden = !suggested;
+    $("prepare").hidden = !suggested || !this.#draft;
+    $("prepare").disabled = !this.#canPrepare();
+  }
+  #acceptStatus(result) {
+    // A one-time preparation notice must not contradict a subsequent check.
+    const notice = this.#$("notice");
+    if (notice.dataset.preparation === "true" &&
+        (notice.dataset.error === "true" ? result?.fixed === true : result?.fixed !== true)) {
+      this.#message("");
+    }
+    if (!result || result.id !== this.#selected.id ||
+        typeof result.monitoring !== "boolean" || typeof result.fixed !== "boolean" ||
+        typeof result.can_prepare !== "boolean" || !Array.isArray(result.reasons) ||
+        !result.reasons.every(s=>typeof s==="string" && s.trim())) {
+      this.#readiness = null;
+      return;
+    }
+    this.#readiness = result;
+    if (this.#selected.monitoring !== result.monitoring) {
+      this.#selected.monitoring = result.monitoring;
+      this.#render();
+    }
+  }
+  #denied(error) {
+    if (![error?.status,error?.status_code,error?.response?.status].some(s=>s===401 || s===403)) return false;
+    this.#close();
+    this.#cameras = [];
+    this.#$("camera").replaceChildren();
+    this.#message("Camera access unavailable. Check your permissions and refresh the camera list.",true);
+    this.#render();
+    return true;
+  }
+  #poll(manual=false) {
+    const cam = this.#selected;
+    if (!cam || this.#reading || this.#busy || !this.#active || document.hidden || !allowed(this.#ha)) return;
+    clearTimeout(this.#timer);
+    if (this.#touches.size && !manual) {
+      this.#timer = setTimeout(()=>this.#poll(),1000);
+      return;
+    }
+    const token = this.#reading = {manual};
+    const current = () => this.#reading === token && cam === this.#selected &&
+      this.#active && this.isConnected && !document.hidden && allowed(this.#ha);
+    this.#renderReadiness();
+    // Serialize with draft operations. Status has no shot, draft or idle-timer
+    // side effects. Only a manual refresh requests a fresh Xiaomi settings read.
+    this.#lastCall = this.#lastCall.then(async ()=>{
+      if (!current() || this.#busy) return;
+      const body = {action:"status",camera:cam.id};
+      if (manual) body.refresh = true;
+      const result = await this.#ha.callApi("POST",API,body);
+      if (current() && !this.#busy && !this.#touches.size) this.#acceptStatus(result);
+    }).catch(error=>{
+      if (current() && !this.#denied(error)) this.#readiness = null;
+    }).finally(()=>{
+      if (this.#reading !== token) return;
+      this.#reading = undefined;
+      this.#renderReadiness();
+      if (!this.#busy) this.#timer = setTimeout(()=>this.#poll(),10000);
+    });
+  }
+
   async #request(action,extra={},file) {
     if (this.#busy || !this.#active || !allowed(this.#ha)) return;
+    if (this.#selected?.monitoring) return;
+    clearTimeout(this.#timer);
     const ha = this.#ha, epoch = this.#epoch, $ = this.#$;
     const current = () => this.#active && this.isConnected && epoch === this.#epoch && allowed(this.#ha);
     const body = {action,...extra};
@@ -453,7 +582,7 @@ class ElmaArrivals extends HTMLElement {
           this.#message("Setup expired. Select a camera again to continue.");
         },900000);
       }
-      if (typeof result?.error === "string") return this.#message(result.error,true);
+      if (typeof result?.error === "string") return this.#message(result.error,true,action === "prepare");
       if (action === "list") {
         if (!Array.isArray(result?.cameras)) throw Error();
         this.#cameras = result.cameras;
@@ -477,6 +606,9 @@ class ElmaArrivals extends HTMLElement {
           this.#wipe();
           this.#message("Still expired. Capture or choose a new image.");
         },180000);
+      } else if (action === "prepare") {
+        this.#acceptStatus(result);
+        if (this.#readiness?.fixed) this.#message("Fixed view confirmed. Check framing before monitoring.",false,true);
       } else if (action === "check") {
         if (typeof result.message !== "string") throw Error();
         this.#message(result.message);
@@ -497,11 +629,11 @@ class ElmaArrivals extends HTMLElement {
         } else if (action === "delete") this.#message("Saved calibration deleted.");
         else if (this.#dirty) this.#message("Draft updated. Save calibration to keep your changes.");
       }
-    } catch {
-      if (current()) this.#message(file ? "Unable to use this image. Choose a smaller JPEG or PNG." :
+    } catch (error) {
+      if (current() && !this.#denied(error)) this.#message(file ? "Unable to use this image. Choose a smaller JPEG or PNG." :
         "Unable to complete that step. Check your connection or refresh the camera list.",true);
     } finally {
-      if (current()) { this.#busy = false; this.#render(); this.#paint(); }
+      if (current()) { this.#busy = false; this.#render(); this.#paint(); this.#poll(); }
     }
   }
 
@@ -509,19 +641,17 @@ class ElmaArrivals extends HTMLElement {
     const $ = this.#$, cam = this.#selected, draft = this.#draft, busy = this.#busy;
     this.setAttribute("aria-busy",String(busy));
     $("camera").disabled = !this.#active || busy || !this.#cameras.length;
-    $("refresh").disabled = !this.#active || busy;
-    $("grid").hidden = !draft;
+    this.#renderReadiness();
+    $("grid").hidden = !draft || cam?.monitoring;
     $("empty").hidden = !!draft || !!cam || !this.#active;
     $("next").hidden = !(cam?.monitoring || (draft?.saved && !this.#dirty));
     $("next").querySelector("h2").textContent = cam?.monitoring ? "Manage monitoring" : "Enable monitoring in the integration";
     $("next").querySelector("p").textContent = directions + (cam?.monitoring
-      ? ". Choose this camera, select Off and save before editing its calibration. Then refresh this page."
-      : ". Choose this camera, the arriving side and vehicle aliases, then confirm background monitoring.");
+      ? ". Choose this camera, select Off and save before editing its calibration. Return here to recheck the camera."
+      : ". Choose this camera, the arriving side and vehicle aliases, then confirm background monitoring. Enabling monitoring automatically turns off active movement modes. They stay off and may affect coverage.");
     $("status").textContent = busy ? "Working…" : !cam ? "" : cam.monitoring ? "Monitoring on" :
       this.#dirty ? "Unsaved changes" : draft?.saved ? "Saved profile" : draft ? "New profile" : "Setup unavailable";
     $("status").dataset.ready = String(!busy && !this.#dirty && !!draft?.saved);
-    $("warning").hidden = !cam || cam.fixed === true || cam.monitoring;
-    $("warning").textContent = "Fixed view required. Check the camera is on and disable Motion tracking, Human tracking, Pan and tilt cruise and AI frame before monitoring. Recalibrate if the view changes.";
     if (!draft) return;
     const alias = $("vehicle").value || SLOTS[0], sides = draft.vehicles[alias] || [];
     const lane = this.#mode === "lane", photo = !!this.#shot;
