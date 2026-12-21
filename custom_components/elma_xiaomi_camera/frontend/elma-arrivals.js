@@ -4,6 +4,8 @@ const API = "elma_xiaomi_camera/arrivals";
 const SETTINGS = "/config/integrations/integration/elma_xiaomi_camera";
 const SLOTS = Array.from({length:16}, (_, i) => "vehicle_" + (i + 1));
 const PLATE_SLOTS = Array.from({length:20}, (_, i) => "vehicle_" + (i + 1));
+const slotName = slot => "Vehicle " + slot.slice(8);
+const validEntity = value => typeof value === "string" && /^binary_sensor\.[a-z0-9_]+$/.test(value);
 const validPlate = value => typeof value === "string" && /^[A-Z0-9]{5,8}$/.test(value) &&
   /[0-9]/.test(value);
 function normalizePlate(text) {
@@ -48,6 +50,8 @@ const paths = {
   "image-remove":"M6 6l12 12M6 18 18 6",
   "expand":"M9 3H3v6M15 3h6v6M3 15v6h6M21 15v6h-6",
   "collapse":"M3 9h6V3M21 9h-6V3M9 21v-6H3M15 21v-6h6",
+  "copy":"M8 8h12v13H8zM4 16V3h12",
+  "code":"m7 7-5 5 5 5m10-10 5 5-5 5m-3-13-4 16",
   "minus":"M4 12h16", "plus":"M4 12h16M12 4v16"
 };
 const icon = name => '<svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="' + paths[name] + '"/></svg>';
@@ -109,6 +113,14 @@ const template = `
   #plateState:before{content:"";width:10px;height:10px;border-radius:50%;background:currentColor}
   #plateState[data-detected=true]{color:var(--ok)}
   #plateFeedback{color:var(--error-color,#bf4747)}
+  #trigger{gap:10px;min-width:0}
+  #entityId,#copyFallback,#enrollPlate{font:550 14px/1.5 ui-monospace,monospace}
+  #entityId,#copyFallback{display:block;min-width:0;width:100%;overflow-wrap:anywhere;
+    background:var(--tint);color:var(--ink);border-radius:8px;padding:10px;user-select:all}
+  #copyFallback{border:1px solid var(--line);resize:vertical}
+  #trigger .row{gap:8px}#trigger button{font-size:13px;flex:1 1 auto;padding-inline:8px}
+  #trigger button svg{width:16px;height:16px}
+  #enrollPlate{font-size:19px;letter-spacing:1px}
   #spotlightLabel{display:flex;align-items:center;gap:9px;cursor:pointer;min-height:40px}
   #spotlight{width:20px;height:20px;margin:0;accent-color:var(--accent);flex-shrink:0}
   #enrollSpotlight{padding:10px 12px;border-left:3px solid var(--warning-color,#de9c22);color:var(--ink)}
@@ -122,6 +134,9 @@ const template = `
   #signal[data-live=true]:before{background:var(--ok)}
   #readout{display:flex;align-items:center;gap:9px;flex:1;min-width:0;flex-wrap:wrap}
   #plate{font:650 17px ui-monospace,monospace;white-space:nowrap;letter-spacing:.4px}
+  #plateAction{display:flex;align-items:center;gap:8px}
+  #offer{font-size:14px;color:var(--action);border-color:var(--accent)}
+  #plateNote{font-size:13px;color:var(--sub)}
   #live{min-width:88px;padding-inline:8px}
   #focus #title,#focus #readout small{display:none}
   #focus #preview{border:0;background:transparent;padding-inline:8px}
@@ -167,11 +182,20 @@ const template = `
     #grid{grid-template-columns:minmax(0,1fr)}
     main{padding:14px 12px calc(26px + env(safe-area-inset-bottom))}
     .pad,aside>div{padding:14px}.camera{margin-bottom:12px}.camera label{display:none}
-    .camera select{flex:1;min-width:0}#status{font-size:13px}
+    .camera select{flex:1 1 165px;min-width:0}#status{font-size:13px}
     #tools{padding:6px 8px}#tools button{min-height:44px}
     button,select,a{min-height:44px}
   }
+  @container(max-width:680px){
+    #editor[data-simple=true] #preview{display:grid;grid-template-columns:auto 1fr auto;row-gap:2px}
+    #plateAction{grid-row:2;grid-column:1/-1;min-height:44px}
+    #plateAction:has(#offer[hidden]):has(#plateNote[hidden])::after{
+      content:"Keep one plate in view to register it.";color:var(--sub);font-size:13px}
+    #offer{width:100%}
+  }
   @container(max-width:560px){
+    .camera select{flex-basis:calc(100% - 54px)}
+    #legacy{margin-left:auto;padding-inline:6px}
     #readout small{display:none}
     #preview{gap:8px;padding-inline:8px}
     #plate{font-size:15px}
@@ -281,6 +305,10 @@ const template = `
         <div id="readout"><small>Detected plate · experimental</small>
           <strong id="plate" role="status" aria-label="Detected plate" aria-live="polite" aria-atomic="true">—</strong>
         </div>
+        <div id="plateAction" hidden>
+          <button id="offer" hidden></button>
+          <span id="plateNote" hidden></span>
+        </div>
         <button id="live">Go live</button>
       </div>
       <div id="stage">
@@ -352,6 +380,17 @@ const template = `
         <button id="register" class="primary" aria-haspopup="dialog">Register</button>
         <button id="unregister" class="plain danger" hidden>Remove</button>
       </div>
+      <div id="trigger" class="stack" hidden>
+        <h3>Automation trigger</h3>
+        <small id="triggerHint"></small>
+        <code id="entityId" aria-label="Home Assistant entity ID" hidden></code>
+        <div id="copyActions" class="row" hidden>
+          <button id="copyEntity">${icon("copy")} Copy entity ID</button>
+          <button id="copyTrigger">${icon("code")} Copy trigger</button>
+        </div>
+        <small id="copyStatus" role="status" hidden></small>
+        <textarea id="copyFallback" aria-label="Select and copy" rows="5" readonly hidden></textarea>
+      </div>
     </aside>
     <aside id="setup">
       <div class="stack">
@@ -382,9 +421,10 @@ const template = `
     <a href="${SETTINGS}">Open integration ${icon("arrow-right")}</a>
   </section>
 </main>
-<dialog id="enroll" aria-labelledby="enrollTitle" aria-describedby="enrollReading enrollInfo">
+<dialog id="enroll" aria-labelledby="enrollTitle" aria-describedby="enrollPlate enrollReading enrollInfo">
   <div class="stack">
     <h2 id="enrollTitle"></h2>
+    <strong id="enrollPlate"></strong>
     <p id="enrollReading" hidden></p>
     <div id="enrollInfo" class="stack">
       <p>Confirm that the vehicle is parked in view with its plate and body color visible in good light. Registration checks fresh frames before saving.</p>
@@ -470,6 +510,9 @@ class ElmaArrivals extends HTMLElement {
   #registrations;
   #slot = PLATE_SLOTS[0];
   #occupancy;
+  #entities = {};
+  #fromOffer = false;
+  #copyRequest;
   #boxes = [];
   #candidate;
   #whole = false;
@@ -527,21 +570,29 @@ class ElmaArrivals extends HTMLElement {
       this.#renderRegistration();
     };
     $("registration").onkeydown = e => { if (e.key === "Enter" && !e.isComposing) $("register").click(); };
+    $("offer").onclick = () => this.#useReading();
+    $("copyEntity").onclick = () => this.#copy(false);
+    $("copyTrigger").onclick = () => this.#copy(true);
     $("cancelEnrollment").onclick = () => $("enroll").close();
     $("enroll").onclose = () => {
       if (!$("enroll").open) {
         $("enrollTitle").textContent = "";
+        $("enrollPlate").textContent = "";
         $("enrollSpotlight").hidden = true;
+        this.#fromOffer = false;
+        this.#renderRegistration();
       }
     };
     $("confirmEnrollment").onclick = () => {
       if (!$("enroll").open || $("confirmEnrollment").disabled || !this.#canEnroll()) return;
       const plate = normalizePlate($("registration").value);
+      if (this.#fromOffer && (plate !== this.#livePlate() || plate !== $("enrollPlate").textContent)) return;
       const spotlight = $("spotlight").checked;
       const disclosed = !$("enrollSpotlight").hidden;
       $("enroll").close();
       if (!plate || spotlight !== disclosed) return;
       const body = {vehicle:this.#slot,plate,box:this.#searchArea(),confirm:true};
+      if (!this.#registrations.slots[this.#slot]) body.create_only = true;
       if (spotlight) body.spotlight = true;
       this.#request("register",body);
     };
@@ -676,6 +727,8 @@ class ElmaArrivals extends HTMLElement {
   #wipe() {
     if (this.#$("enroll").open) this.#$("enroll").close();
     this.#$("enrollTitle").textContent = "";
+    this.#$("enrollPlate").textContent = "";
+    this.#fromOffer = false;
     clearTimeout(this.#expiry);
     this.#liveShot = false;
     this.#detection = undefined;
@@ -744,6 +797,7 @@ class ElmaArrivals extends HTMLElement {
   }
   #forgetNumbers() {
     this.#registrations = this.#occupancy = undefined;
+    this.#entities = {};
     this.#feedback();
     this.#$("registration").value = "";
     this.#$("spotlight").checked = false;
@@ -771,6 +825,95 @@ class ElmaArrivals extends HTMLElement {
   #readOccupancy(result) {
     this.#occupancy = result?.available === true && Array.isArray(result.detected) &&
       result.detected.every(alias=>PLATE_SLOTS.includes(alias)) ? result.detected : undefined;
+    this.#entities = result?.entities ?? {};
+  }
+  #livePlate() {
+    const seen = this.#detection;
+    if (this.#legacy || !this.#canEnroll() || !seen?.confirmed || this.#drag?.box ||
+        this.#candidate || seen.box !== this.#searchArea()) return;
+    return seen.plate;
+  }
+  #offerChoice() {
+    const plate = this.#livePlate(), slots = this.#registrations?.slots;
+    if (!plate || !slots || this.#busy || this.#$("enroll").open) return {};
+    const known = PLATE_SLOTS.find(slot=>slots[slot] === plate);
+    if (known === this.#slot) return {note:"Registered · " + slotName(known)};
+    const slot = known || (!slots[this.#slot] ? this.#slot : PLATE_SLOTS.find(key=>!slots[key]));
+    if (!slot) return {note:"All 20 vehicle slots are in use."};
+    // A live frame must never replace an edit or move an opt-in to another car.
+    if ((this.#numberEdited() && (this.#slot !== slot || normalizePlate(this.#$("registration").value) !== plate)) ||
+        (this.#spotlightEdited() && this.#slot !== slot)) {
+      return {note:"Finish your edit to use this reading."};
+    }
+    return {slot,plate,known};
+  }
+  #renderOffer() {
+    const $ = this.#$, {slot,known,note} = this.#offerChoice();
+    const label = slot ? (known ? "View " : "Register as ") + slotName(slot) : "";
+    $("plateAction").hidden = this.#legacy || !this.#registrations;
+    $("plateNote").hidden = !note;
+    if ($("plateNote").textContent !== (note || "")) $("plateNote").textContent = note || "";
+    $("offer").hidden = $("offer").disabled = !slot;
+    if ($("offer").textContent !== label) $("offer").textContent = label;
+  }
+  #useReading() {
+    const $ = this.#$, {slot,plate,known} = this.#offerChoice();
+    if (!slot || !this.#active || !allowed(this.#ha)) return;
+    if ($("focus").open) this.#drawingMode(false);
+    if (this.#slot !== slot) {
+      this.#slot = $("slot").value = slot;
+      this.#loadNumber();
+    }
+    this.#feedback();
+    this.#message("");
+    if (!known && !$("registration").value.trim()) $("registration").value = plate;
+    this.#renderRegistration();
+    $("plates").scrollIntoView({block:"nearest"});
+    if (known) {
+      $("slot").focus({preventScroll:true});
+      return;
+    }
+    this.#changeRegistration(false,true);
+  }
+  #sensor() {
+    if (this.#legacy || document.hidden || !this.#registrations?.slots[this.#slot] || this.#numberEdited()) return "";
+    const entity = this.#entities[this.#slot];
+    return validEntity(entity) ? entity : "";
+  }
+  #renderTrigger() {
+    const $ = this.#$, entity = this.#sensor();
+    $("trigger").hidden = this.#legacy || document.hidden || !this.#registrations?.slots[this.#slot] || this.#numberEdited();
+    if ($("entityId").textContent !== entity) {
+      this.#copyRequest = undefined;
+      $("copyFallback").value = $("copyStatus").textContent = "";
+      $("copyStatus").hidden = $("copyFallback").hidden = true;
+      $("entityId").textContent = entity;
+    }
+    const hint = entity ? slotName(this.#slot) + " detected · Clear (off) → Detected (on)" :
+      "Waiting for the Home Assistant entity. Check that the sensor is enabled.";
+    if ($("triggerHint").textContent !== hint) $("triggerHint").textContent = hint;
+    $("copyActions").hidden = $("entityId").hidden = !entity;
+    $("copyEntity").disabled = $("copyTrigger").disabled = !entity || this.#busy;
+  }
+  async #copy(trigger) {
+    const $ = this.#$, entity = this.#sensor();
+    if (!entity || this.#busy || !this.#active || !allowed(this.#ha)) return;
+    const value = trigger ? '- trigger: state\n  entity_id: ' + entity + '\n  from: "off"\n  to: "on"' : entity;
+    const request = this.#copyRequest = {};
+    $("copyStatus").hidden = $("copyFallback").hidden = true;
+    $("copyFallback").value = "";
+    try {
+      await navigator.clipboard.writeText(value);
+      if (this.#copyRequest !== request) return;
+      $("copyStatus").textContent = trigger ? "Trigger copied. Paste it into the triggers list in your automation YAML." : "Entity ID copied.";
+    } catch {
+      if (this.#copyRequest !== request) return;
+      $("copyStatus").textContent = "Clipboard access is unavailable. Copy the selected text below.";
+      $("copyFallback").value = value;
+      $("copyFallback").hidden = false;
+      $("copyFallback").select();
+    }
+    $("copyStatus").hidden = false;
   }
   #feedback(text="") {
     const feedback = this.#$("plateFeedback");
@@ -807,6 +950,8 @@ class ElmaArrivals extends HTMLElement {
       "The live reading differs from your entry. Check the characters and the selected area.";
   }
   #renderRegistration() {
+    this.#renderOffer();
+    this.#renderTrigger();
     const $ = this.#$, state = $("plateState"), input = $("registration");
     const saved = this.#registrations?.slots[this.#slot], plate = normalizePlate(input.value);
     const disabled = this.#busy || !this.#registrations || this.#legacy;
@@ -832,16 +977,18 @@ class ElmaArrivals extends HTMLElement {
       "ELMA will leave the spotlight unchanged for this vehicle.";
     if ($("spotlightHint").textContent !== lightHint) $("spotlightHint").textContent = lightHint;
     input.setAttribute("aria-invalid",String(!!input.value.trim() && !plate));
-    $("register").disabled = $("confirmEnrollment").disabled = disabled || !plate || !live;
+    $("register").disabled = disabled || !plate || !live;
+    $("confirmEnrollment").disabled = $("register").disabled ||
+      (this.#fromOffer && $("enroll").open && plate !== this.#livePlate());
     $("waitingLive").hidden = !!live;
     $("register").textContent = saved ? "Update" : "Register";
     $("unregister").hidden = !saved;
     $("unregister").disabled = disabled || !saved;
   }
-  #changeRegistration(remove) {
+  #changeRegistration(remove,fromOffer=false) {
     if (this.#legacy || !this.#registrations || document.hidden) return;
     const vehicle = this.#slot, saved = this.#registrations.slots[vehicle];
-    const label = "Vehicle " + vehicle.slice(8) + " on " + this.#selected.name;
+    const label = slotName(vehicle) + " on " + this.#selected.name;
     if (remove) {
       if (saved && confirm("Remove " + label + " and stop monitoring this registration?")) {
         this.#request("unregister",{vehicle,confirm:true});
@@ -852,10 +999,13 @@ class ElmaArrivals extends HTMLElement {
     const $ = this.#$;
     if (!normalizePlate($("registration").value) || !this.#canEnroll()) return;
     const action = saved ? "Update" : "Register", spotlight = $("spotlight").checked;
+    this.#fromOffer = fromOffer;
+    $("enrollPlate").textContent = normalizePlate($("registration").value);
     $("enrollSpotlight").hidden = !spotlight;
     $("confirmEnrollment").textContent = spotlight ? action + " with spotlight" : action;
     $("enrollTitle").textContent = action + " " + label + "?";
     $("enroll").showModal();
+    this.#renderRegistration();
   }
   #matchesSelection(found) {
     return found && this.#shot && found.shot === this.#shot && found.draft === this.#draft?.draft &&
@@ -1111,6 +1261,7 @@ class ElmaArrivals extends HTMLElement {
     $("live").textContent = stream ? "Pause" : this.#liveShot ? "Resume" : "Go live";
     $("live").disabled = this.#busy || !!stream?.stopping || !!this.#candidate;
     if (!this.#legacy) this.#renderRegistration();
+    else $("plateAction").hidden = true;
   }
   #canPrepare() {
     const info = this.#readiness;

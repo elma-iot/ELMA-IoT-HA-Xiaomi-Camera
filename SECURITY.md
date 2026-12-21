@@ -12,6 +12,8 @@ Use this integration only for cameras you own and networks you are authorized to
 
 ## Registered vehicles
 
+- Suggestions in the administrator preview require confirmation before registration. The panel checks for an available slot again before saving. The copy buttons use the selected sensor’s current entity ID, which may include a custom name. Clipboard history can retain copied IDs and YAML. Keep identifying information out of custom names.
+
 - The administrator preview requests a silent LAN stream for the selected camera. Recognized text and frames stay in memory and are sent to the authorized setup browser through Home Assistant. Use HTTPS and avoid capturing API bodies in proxies, developer tools and issue reports.
 - Confirming a registration saves the normalized plate in plain text, the shared search area and derived vehicle, plate and color features in an identity-bound, private Home Assistant store. These data identify vehicles. Restrict filesystem access and encrypt backups. The integration does not put plate text into sensor names, state attributes, events or diagnostics. Recorder history may reveal when a numbered vehicle was present.
 - Registered slots start local background monitoring and require a verified fixed view. Removal deletes the slot and its sensor. Backups or recorder history can outlive removal. Remove registrations before excluding a device or rolling back. The integration clears current cameras' registrations when the entry is removed.

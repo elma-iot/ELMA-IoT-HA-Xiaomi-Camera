@@ -92,6 +92,33 @@ def _eligible(hass, user):
             yield eid, entry, cam
 
 
+def _vehicle_entities(hass, user, draft, slots):
+    """Resolve current sensor IDs after checking the live draft's camera access."""
+    if not slots:
+        return {}
+    registry = er.async_get(hass)
+    camera = registry.async_get(draft.eid)
+    if not camera or not camera.config_entry_id:
+        return {}
+    entities = {}
+    for slot in slots:
+        uid = f"{draft.cam.identity}_{slot}_detected"
+        eid = registry.async_get_entity_id("binary_sensor", DOMAIN, uid)
+        if not eid or not re.fullmatch(r"binary_sensor\.[a-z0-9_]+", eid):
+            continue
+        row = registry.async_get(eid)
+        if (
+            row
+            and row.unique_id == uid
+            and row.platform == DOMAIN
+            and row.config_entry_id == camera.config_entry_id
+            and not row.disabled_by
+            and user.permissions.check_entity(eid, POLICY_READ)
+        ):
+            entities[slot] = eid
+    return entities
+
+
 def _monitoring(entry, cam):
     selected = entry.options.get("plate_monitoring", {})
     return not isinstance(selected, dict) or cam.identity in selected
@@ -149,6 +176,10 @@ def _validate(data):
         if type(data["spotlight"]) is not bool:
             raise SetupError("Choose whether to allow spotlight assistance.")
         keys.add("spotlight")
+    if action == "register" and "create_only" in data:
+        if type(data["create_only"]) is not bool:
+            raise SetupError("Invalid registration request.")
+        keys.add("create_only")
     if action == "prepare" and data.get("confirm") is not True:
         raise SetupError("Confirm fixed view setup first.")
     if set(data) != keys | _ACTIONS[action]:
@@ -424,6 +455,9 @@ class ArrivalView(HomeAssistantView):
             "corners": corners,
             "detected": status["detected"],
             "available": status["available"],
+            # Entity creation can finish after the registration response. Recheck
+            # here so delayed creation and later renames need no extra polling.
+            "entities": _vehicle_entities(hass, user, d, status.get("slots")),
         }
 
     def _authorized(self, hass, user, d):
@@ -451,11 +485,16 @@ class ArrivalView(HomeAssistantView):
                     authorize,
                     preview=d.live,
                     spotlight=data.get("spotlight", False),
+                    create_only=data.get("create_only", False),
                 )
             elif action == "unregister":
                 await plate_registry.async_unregister(d.cam, data["vehicle"], authorize)
             self._current(hass, user, d)
-            return plate_registry.status(d.cam)
+            status = plate_registry.status(d.cam)
+            return {
+                **status,
+                "entities": _vehicle_entities(hass, user, d, status["slots"]),
+            }
         except plate_registry.RegistryError as exc:
             raise SetupError(exc.hint) from None
         except ValueError:

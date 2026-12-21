@@ -248,9 +248,11 @@ def _check_light_settings(cam):
 
 
 async def async_register(
-    cam, vehicle, plate, box, authorize, *, preview, spotlight=False
+    cam, vehicle, plate, box, authorize, *, preview, spotlight=False, create_only=False
 ):
     """Enroll a matching vehicle before any fixed-view settings are changed."""
+    if type(create_only) is not bool:
+        raise RegistryError("Invalid registration request.")
     if type(spotlight) is not bool:
         raise RegistryError("Choose whether to allow spotlight assistance.")
     try:
@@ -262,6 +264,12 @@ async def async_register(
     except ValueError:
         raise RegistryError("Select a valid search area.") from None
     async with _edit(cam, vehicle, authorize) as (reg, store, authorized):
+        # The proposed slot may have been claimed by a different preview session.
+        # Check it under the same lock as the save, before any camera action.
+        if create_only and vehicle in reg.slots:
+            raise RegistryError(
+                "This slot was just filled. Reopen the camera and choose an available slot."
+            )
         if any(value == text and slot != vehicle for slot, value in reg.slots.items()):
             raise RegistryError("This plate is already registered in another slot.")
         if preview is None or preview.closed:
