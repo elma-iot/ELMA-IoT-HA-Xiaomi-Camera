@@ -323,6 +323,27 @@ async def async_register(
             reg.presence.inhibit_light(vehicle, last)
 
 
+async def async_disable_spotlight(cam, vehicle, plate, authorize):
+    """Revoke future light checks without replacing a verified vehicle reference."""
+    try:
+        text = normalize(plate)
+    except (TypeError, ValueError):
+        raise RegistryError(PLATE_HINT) from None
+    async with _edit(cam, vehicle, authorize) as (reg, store, authorized):
+        if reg.slots.get(vehicle) != text:
+            raise RegistryError("Vehicle changed. Reopen the camera and try again.")
+        reference = dict(reg.references[vehicle])
+        if reference.pop("spotlight", None) is not True:
+            return
+        record = {
+            **reg.record(),
+            "references": {**reg.references, vehicle: reference},
+        }
+        if not authorized():
+            raise RegistryError(_CHANGED)
+        await _save(reg, store, record)
+
+
 async def async_unregister(cam, vehicle, authorize):
     """Stop recognizing the selected slot and discard its private reference."""
     async with _edit(cam, vehicle, authorize) as (reg, store, authorized):

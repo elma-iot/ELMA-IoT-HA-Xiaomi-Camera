@@ -27,8 +27,9 @@ from packaging.version import Version
 from .const import DOMAIN
 
 _REPO = "elma-iot/ELMA-IoT-HA-Xiaomi-Camera"
-# HACS 2 uses the decimal GitHub repository ID for both the entity and device.
+# Both Marketplace and HACS 2 use the GitHub repository ID for entity and device.
 _REPO_ID = "1503705249"
+_PROVIDERS = ("marketplace", "hacs")
 RELEASES_URL = f"https://github.com/{_REPO}/releases"
 _API = f"https://api.github.com/repos/{_REPO}/releases"
 _LIMIT = 512 * 1024
@@ -139,17 +140,25 @@ async def _public_tags():
 
 
 def _bound_entity(hass):
-    """Match HACS's downloaded integration in the live platform and both registries."""
+    """Require one provider, its live platform and both matching registry rows."""
     registry = er.async_get(hass)
-    eid = registry.async_get_entity_id("update", "hacs", _REPO_ID)
-    if not eid:
+    providers = [
+        (name, eid)
+        for name in _PROVIDERS
+        if (eid := registry.async_get_entity_id("update", name, _REPO_ID))
+    ]
+    if not providers:
         return None
+    if len(providers) != 1:
+        # Never guess which installation to write during provider migration.
+        raise ValueError
+    provider, eid = providers[0]
     row = registry.async_get(eid)
     if (
         not row
         or row.disabled
         or row.entity_id != eid
-        or row.platform != "hacs"
+        or row.platform != provider
         or row.domain != "update"
         or row.unique_id != _REPO_ID
         or not row.device_id
@@ -161,18 +170,22 @@ def _bound_entity(hass):
     if (
         not entry
         or entry.entry_id != row.config_entry_id
-        or entry.domain != "hacs"
+        or entry.domain != provider
         or entry.state != ConfigEntryState.LOADED
         or not device
         or device.disabled
         or device.config_entry_id != entry.entry_id
-        or ("hacs", _REPO_ID) not in device.identifiers
+        or (provider, _REPO_ID) not in device.identifiers
     ):
         raise ValueError
     matches = [
         p.entities[eid]
-        for p in async_get_platforms(hass, "hacs")
-        if p.domain == "update" and p.config_entry is entry and eid in p.entities
+        for p in async_get_platforms(hass, provider)
+        if p.domain == "update"
+        and p.platform_name == provider
+        and p.config_entry is entry
+        and eid in p.entities
+        and p.entities[eid].platform is p
     ]
     if len(matches) != 1:
         raise ValueError
@@ -201,30 +214,69 @@ def _supports_install(hass, entity, state):
     )
 
 
-def managed(hass: HomeAssistant) -> bool:
-    """Whether the exact HACS repository is managed and idle, even if up to date."""
+def _marketplace(entity):
+    return entity.platform.platform_name == "marketplace"
+
+
+def _busy(hass, entity, attrs):
+    """Marketplace can hold its install lock before publishing any progress."""
+    return (
+        hass.data.get(_INSTALLING)
+        or entity.in_progress is not False
+        or attrs.get("in_progress") is not False
+        or (_marketplace(entity) and entity.repository.installing is not False)
+    )
+
+
+def _tagged(entity):
+    """The displayed version must come from a release, never a branch or hash."""
+    data = entity.repository.data
+    branch = getattr(data, "default_branch", None)
+    return (
+        bool(_version(entity.installed_version))
+        and data.releases is True
+        and (not branch or branch != getattr(data, "selected_tag", None))
+        and (
+            not _marketplace(entity)
+            or data.installed_version == entity.installed_version
+        )
+    )
+
+
+def managed(
+    hass: HomeAssistant,
+    *,
+    require_prereleases: bool = False,
+    user_id: str | None = None,
+) -> bool:
+    """Whether the exact repository is managed and idle, even if up to date."""
     try:
         entity = _bound_entity(hass)
-        if entity is None or hass.data.get(_INSTALLING):
+        if entity is None:
             return False
         state = hass.states.get(entity.entity_id)
         return (
             state is not None
             and state.state in (STATE_ON, STATE_OFF)
-            and entity.in_progress is False
-            and state.attributes.get("in_progress") is False
+            and not _busy(hass, entity, state.attributes)
             and entity.repository.pending_restart is False
+            and (not require_prereleases or entity.repository.data.show_beta is True)
+            and (
+                not user_id
+                or not _marketplace(entity)
+                or entity.marketplace.warning_accepted(user_id) is True
+            )
             and _supports_install(hass, entity, state)
-            and _version(entity.installed_version) is not None
+            and _tagged(entity)
             and state.attributes.get("installed_version") == entity.installed_version
             and Version(_installed(hass)) == Version(entity.installed_version)
         )
-    except Exception:  # noqa: BLE001 - the optional HACS platform can be unavailable
+    except Exception:  # noqa: BLE001 - the optional provider can be unavailable
         return False
 
 
 def _review(hass, installed, latest, entity, *, downgrade=False):
-    """Check a single release against the latest local HACS decision."""
+    """Check a single release against the current provider's decision."""
 
     def result(status):
         return UpdateInfo(
@@ -243,18 +295,15 @@ def _review(hass, installed, latest, entity, *, downgrade=False):
     if not state or state.state not in (STATE_ON, STATE_OFF):
         return result("unavailable")
     attrs = state.attributes
-    if (
-        hass.data.get(_INSTALLING)
-        or entity.in_progress is not False
-        or attrs.get("in_progress") is not False
-    ):
+    if _busy(hass, entity, attrs):
         return result("busy")
-    if repo.pending_restart is True:
+    if repo.pending_restart is not False:
         return result("pending_restart")
     if (
         not installed
         or not latest
-        or not _version(entity.installed_version)
+        or not _tagged(entity)
+        or latest == getattr(data, "default_branch", None)
         or attrs.get("installed_version") != entity.installed_version
         or Version(installed) != Version(entity.installed_version)
     ):
@@ -269,16 +318,16 @@ def _review(hass, installed, latest, entity, *, downgrade=False):
         not _version(entity.latest_version)
         or (not downgrade and latest != entity.latest_version)
         or attrs.get("latest_version") != entity.latest_version
-        or data.releases is not True
         or type(data.published_tags) is not list
         or latest not in data.published_tags
     ):
         return result("pending_hacs")
+    path = "releases/tag" if _marketplace(entity) else "releases"
     if (
         (not downgrade and state.state != STATE_ON)
         or attrs.get("skipped_version") is not None
         or entity.release_url
-        != f"https://github.com/{data.full_name}/releases/{entity.latest_version}"
+        != f"https://github.com/{data.full_name}/{path}/{entity.latest_version}"
         or attrs.get("release_url") != entity.release_url
         or not _supports_install(hass, entity, state)
     ):
@@ -311,7 +360,7 @@ async def check(hass: HomeAssistant) -> UpdateInfo:
 
 
 async def previous(hass: HomeAssistant) -> list[UpdateInfo]:
-    """Offer only older versions published by GitHub and listed by HACS."""
+    """Offer only older versions published by GitHub and listed by the provider."""
     user = admin_id()
     if not user or not managed(hass):
         return []
@@ -331,7 +380,10 @@ async def previous(hass: HomeAssistant) -> list[UpdateInfo]:
 
 async def _dispatch(hass, user_id, entity, tag):
     """One shared lock, exact version and authenticated admin context. No restart."""
-    if hass.data.get(_INSTALLING):
+    if hass.data.get(_INSTALLING) or (
+        _marketplace(entity)
+        and entity.marketplace.warning_accepted(user_id) is not True
+    ):
         return False
     hass.data[_INSTALLING] = True
     try:
@@ -348,7 +400,7 @@ async def _dispatch(hass, user_id, entity, tag):
 
 
 async def install(hass: HomeAssistant, info: UpdateInfo) -> bool:
-    """Revalidate and ask HA to install exactly the reviewed HACS release."""
+    """Revalidate and ask HA to install exactly the reviewed release."""
     user_id = admin_id()
     if (
         not user_id
@@ -379,7 +431,7 @@ async def install(hass: HomeAssistant, info: UpdateInfo) -> bool:
 
 
 async def auto_install(hass: HomeAssistant, user_id: str) -> bool:
-    """Use only the stable offer already published in HACS. No metadata fetch."""
+    """Use only the current provider offer within the approved release channel."""
     from . import auto_update
 
     if (
@@ -398,14 +450,21 @@ async def auto_install(hass: HomeAssistant, user_id: str) -> bool:
         if (
             not tag
             or not tag.startswith("v")
-            or Version(tag).is_prerelease
-            or tag != repo.data.last_version
-            or tag == repo.data.prerelease
             or not minimum
             or Version(CORE_VERSION) < Version(minimum)
-            or repo.can_download is not True
+            or (repo.can_install if _marketplace(entity) else repo.can_download)
+            is not True
             or not _review(hass, _installed(hass), tag, entity).can_install
         ):
+            return False
+        if Version(tag).is_prerelease:
+            if (
+                not auto_update.includes_prereleases(hass)
+                or repo.data.show_beta is not True
+                or repo.data.prerelease != tag
+            ):
+                return False
+        elif tag != repo.data.last_version or tag == repo.data.prerelease:
             return False
         # The scheduler verifies the active admin immediately before calling.
         # Keep validation synchronous through acquiring the installation lock.

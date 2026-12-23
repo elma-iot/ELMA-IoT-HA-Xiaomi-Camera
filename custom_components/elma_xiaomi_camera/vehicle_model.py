@@ -110,14 +110,34 @@ def _network(x, layers):
     raise ValueError("Incomplete vehicle model")
 
 
-def features(crop):
+def features(crop, *, retry_shadows=False):
     """Classify independently of registered text, retaining pooled appearance."""
-    image = np.asarray(crop.resize((160, 160)), dtype=np.float32) / 127.5 - 1
-    scores, pooled = _network(image, _layers())
+    with crop.resize((160, 160)) as thumb:
+        pixels = np.asarray(thumb, dtype=np.float32)
+    layers = _layers()
+    scores, pooled = _network(pixels / 127.5 - 1, layers)
     if (
         scores.argmax() not in _CARS
-        or scores[_CARS].sum() < 0.42
+        or not np.all(np.isfinite(scores))
         or not np.all(np.isfinite(pooled))
     ):
         raise ValueError("Vehicle unclear")
+    confidence = scores[_CARS].sum()
+    if confidence < 0.42:
+        # A dark car under cover can rank first with weak confidence. Retry
+        # once on the same crop, never on another object or a wider scene.
+        if not retry_shadows or confidence < 0.25:
+            raise ValueError("Vehicle unclear")
+        middle, high = np.percentile(pixels, (50, 95))
+        if middle > 70 or high > 160 or high - middle < 40:
+            raise ValueError("Vehicle unclear")
+        contrast = np.clip((pixels - min(30.0, float(middle))) * 2, 0, 255)
+        retry, _ = _network(contrast / 127.5 - 1, layers)
+        if (
+            not np.all(np.isfinite(retry))
+            or retry.argmax() not in _CARS
+            or retry[_CARS].sum() < 0.42
+        ):
+            raise ValueError("Vehicle unclear")
+    # Keep the original embedding comparable to existing registrations.
     return np.rint(pooled * (255 / 6)).clip(0, 255).astype(np.uint8)

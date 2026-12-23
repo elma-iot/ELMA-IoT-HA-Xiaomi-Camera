@@ -797,22 +797,39 @@ class ElmaOptions(config_entries.OptionsFlowWithReload):
         if not user_id or self._automatic and self._automatic[0] != user_id:
             return self.async_abort(reason="update_admin_required")
         current = auto_update.enabled(self.hass)
+        prereleases = auto_update.includes_prereleases(self.hass)
         if user_input is None:
-            self._automatic = (user_id, current)
+            self._automatic = (user_id, current, prereleases)
             return self.async_show_form(
                 step_id="automatic_updates",
                 data_schema=vol.Schema(
-                    {vol.Required("enabled", default=current): bool}
+                    {
+                        vol.Required("enabled", default=current): bool,
+                        vol.Required("include_prereleases", default=prereleases): bool,
+                    }
                 ),
             )
         selected = user_input.get("enabled")
+        include = user_input.get("include_prereleases")
         review, self._automatic = self._automatic, None
-        if review != (user_id, current) or type(selected) is not bool:
+        if (
+            review != (user_id, current, prereleases)
+            or type(selected) is not bool
+            or type(include) is not bool
+        ):
             return self.async_abort(reason="automatic_changed")
-        if selected == current:
+        if include and not selected and not current:
+            return self.async_abort(reason="automatic_requires_enabled")
+        # Turning off the main switch also revokes any prerelease permission.
+        include = selected and include
+        if (selected, include) == (current, prereleases):
             return self.async_abort(reason="automatic_unchanged")
-        if not await auto_update.configure(self.hass, user_id, selected):
+        if not await auto_update.configure(
+            self.hass, user_id, selected, include_prereleases=include
+        ):
             return self.async_abort(reason="automatic_failed")
+        if include:
+            return self.async_abort(reason="automatic_prereleases")
         return self.async_abort(
             reason="automatic_enabled" if selected else "automatic_disabled"
         )

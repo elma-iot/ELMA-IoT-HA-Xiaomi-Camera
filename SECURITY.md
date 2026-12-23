@@ -23,7 +23,7 @@ Use this integration only for cameras you own and networks you are authorized to
 
 - Per-vehicle permission defaults to off. Confirmation can allow visible illumination during registration and background checks, even when the panel is closed. This can reveal activity. The commands go through Xiaomi's settings service. The recognition code keeps frames, plate readings and color comparisons local to Home Assistant and the authorized panel.
 - Assisted checks require a fixed view, Night vision off, Spotlight off and positive brightness. The integration changes only the spotlight switch for the check. It requests restoration even if the check is cancelled. A device, network or power failure can leave the light on. If restoration cannot be verified, automatic lighting stops on that camera. Verify the light in Xiaomi Home before reloading the integration.
-- Clear **Use spotlight for color** and successfully update the registration in adequate light, or remove the registration to revoke permission. Remove assisted registrations before rolling back to Alpha 9.
+- Clear **Use spotlight for color** and confirm **Save without spotlight** to revoke future checks. The saved number, appearance and search area are preserved. Remove assisted registrations before rolling back to Alpha 9.
 
 ## Advanced arrival profile privacy
 
@@ -38,9 +38,9 @@ Use this integration only for cameras you own and networks you are authorized to
 
 - The integration registers six versioned JavaScript files with Home Assistant. These static resources contain no private data. The card uses the existing camera player and authenticated Home Assistant services. Dashboard visibility controls are independent of access permissions.
 - An administrator's manual release check or previous-version lookup can send a single anonymous HTTPS request to `api.github.com` for up to 20 public releases. GitHub sees normal network information such as the requester’s public IP address. No Home Assistant credentials, Xiaomi data, camera identifiers or installed version are sent in this request.
-- Installation requires the HACS update entity for this specific repository. ELMA requests the reviewed tag through Home Assistant. HACS downloads the files using its own configured access. Installing code grants that version the integration's access. Only install versions you trust.
-- The optional daily schedule uses existing HACS metadata. Consent and the approving administrator's Home Assistant user ID are stored locally in Home Assistant storage. Disabling the schedule or removing the final account clears that preference. Automatic installation needs an active administrator and an eligible stable release. A restart and backups remain your responsibility.
-- To downgrade, disable the schedule, keep a private backup and check release compatibility first. Older versions may omit important security fixes. Other Home Assistant automations or HACS actions are separate and can still change the installed version.
+- Installation through ELMA requires one matching Marketplace or HACS update entity for this repository. Home Assistant receives an exact release tag and the approving administrator’s context. The provider downloads the files with its configured access. Installing code grants that version the integration's access. Only install versions you trust.
+- The optional daily schedule uses existing Marketplace or HACS metadata. Consent and the approving administrator's Home Assistant user ID are stored locally in Home Assistant storage. Disabling the schedule or removing the final account clears that preference. Automatic installation requires an active administrator and an eligible tagged release. Prereleases require separate permission in ELMA and the provider. A branch or commit hash is ineligible. A restart and backups remain your responsibility.
+- To downgrade, disable the schedule, keep a private backup and check release compatibility first. Older versions may omit important security fixes. Other Home Assistant automations or Marketplace and HACS actions are separate and can still change the installed version.
 
 ## Experimental controls
 

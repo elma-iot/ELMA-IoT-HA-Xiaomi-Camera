@@ -426,6 +426,7 @@ const template = `
     <h2 id="enrollTitle"></h2>
     <strong id="enrollPlate"></strong>
     <p id="enrollReading" hidden></p>
+    <p id="disableInfo" hidden>Keep the saved plate, vehicle reference and search area. Future checks for this vehicle will use ambient light. No live preview or parked vehicle is needed.</p>
     <div id="enrollInfo" class="stack">
       <p>Confirm that the vehicle is parked in view with its plate and body color visible in good light. Registration checks fresh frames before saving.</p>
       <p id="enrollSpotlight" hidden>
@@ -510,7 +511,8 @@ class ElmaArrivals extends HTMLElement {
   #registrations;
   #slot = PLATE_SLOTS[0];
   #occupancy;
-  #entities = {};
+  #entities;
+  #disabledSlots = [];
   #fromOffer = false;
   #copyRequest;
   #boxes = [];
@@ -527,7 +529,6 @@ class ElmaArrivals extends HTMLElement {
   #mode = "lane";
   #busy = false;
   #capturing = false;
-  #checkingLight = false;
   #dirty = false;
   #active = false;
   #lastCall = Promise.resolve();
@@ -584,8 +585,14 @@ class ElmaArrivals extends HTMLElement {
       }
     };
     $("confirmEnrollment").onclick = () => {
-      if (!$("enroll").open || $("confirmEnrollment").disabled || !this.#canEnroll()) return;
+      if (!$("enroll").open || $("confirmEnrollment").disabled) return;
       const plate = normalizePlate($("registration").value);
+      if (!$("disableInfo").hidden) {
+        if (!this.#canRevoke() || plate !== $("enrollPlate").textContent) return;
+        $("enroll").close();
+        return this.#request("disable_spotlight",{vehicle:this.#slot,plate,confirm:true});
+      }
+      if (!this.#canEnroll() || this.#canRevoke()) return;
       if (this.#fromOffer && (plate !== this.#livePlate() || plate !== $("enrollPlate").textContent)) return;
       const spotlight = $("spotlight").checked;
       const disclosed = !$("enrollSpotlight").hidden;
@@ -644,9 +651,12 @@ class ElmaArrivals extends HTMLElement {
   set hass(ha) {
     if (ha?.user?.id !== this.#ha?.user?.id || ha?.connection !== this.#ha?.connection ||
         !allowed(ha)) this.#leave();
+    const entity = this.#sensor();
+    const changed = entity && this.#ha?.states?.[entity]?.state !== ha?.states?.[entity]?.state;
     this.#ha = ha;
     this.toggleAttribute("dark",ha?.themes?.darkMode ?? matchMedia("(prefers-color-scheme:dark)").matches);
     this.#start();
+    if (changed) this.#renderRegistration();
   }
   connectedCallback() {
     this.#path = location.pathname;
@@ -712,7 +722,7 @@ class ElmaArrivals extends HTMLElement {
     const ha = this.#ha, id = this.#draft?.draft;
     if (id) this.#lastCall = this.#lastCall.then(()=>release(ha,id));
     this.#draft = this.#selected = undefined;
-    this.#checkingLight = this.#capturing = this.#dirty = this.#busy = false;
+    this.#capturing = this.#dirty = this.#busy = false;
     this.#mode = "lane";
     this.#legacy = false;
     this.#slot = PLATE_SLOTS[0];
@@ -797,7 +807,8 @@ class ElmaArrivals extends HTMLElement {
   }
   #forgetNumbers() {
     this.#registrations = this.#occupancy = undefined;
-    this.#entities = {};
+    this.#entities = undefined;
+    this.#disabledSlots = [];
     this.#feedback();
     this.#$("registration").value = "";
     this.#$("spotlight").checked = false;
@@ -814,6 +825,11 @@ class ElmaArrivals extends HTMLElement {
   #spotlightEdited() {
     return this.#$("spotlight").checked !== !!this.#registrations?.spotlight.includes(this.#slot);
   }
+  #canRevoke() {
+    return !!this.#registrations?.spotlight.includes(this.#slot) && !this.#$("spotlight").checked &&
+      !this.#numberEdited() && !this.#drag?.box &&
+      this.#searchArea().every((value,i)=>value === this.#registrations.region[i]);
+  }
   #canEnroll() {
     return this.#liveShot && this.#stream && !this.#stream.waiting &&
       !this.#stream.stopping && !document.hidden;
@@ -825,7 +841,10 @@ class ElmaArrivals extends HTMLElement {
   #readOccupancy(result) {
     this.#occupancy = result?.available === true && Array.isArray(result.detected) &&
       result.detected.every(alias=>PLATE_SLOTS.includes(alias)) ? result.detected : undefined;
-    this.#entities = result?.entities ?? {};
+    // Only the backend can map slots to authorized, possibly renamed sensors.
+    // A successful response supersedes all prior IDs, even when the map is empty.
+    this.#entities = result?.entities;
+    this.#disabledSlots = Array.isArray(result?.disabled_slots) ? result.disabled_slots : [];
   }
   #livePlate() {
     const seen = this.#detection;
@@ -877,7 +896,8 @@ class ElmaArrivals extends HTMLElement {
   }
   #sensor() {
     if (this.#legacy || document.hidden || !this.#registrations?.slots[this.#slot] || this.#numberEdited()) return "";
-    const entity = this.#entities[this.#slot];
+    if (this.#disabledSlots.includes(this.#slot)) return "";
+    const entity = this.#entities?.[this.#slot];
     return validEntity(entity) ? entity : "";
   }
   #renderTrigger() {
@@ -890,7 +910,11 @@ class ElmaArrivals extends HTMLElement {
       $("entityId").textContent = entity;
     }
     const hint = entity ? slotName(this.#slot) + " detected · Clear (off) → Detected (on)" :
-      "Waiting for the Home Assistant entity. Check that the sensor is enabled.";
+      this.#disabledSlots.includes(this.#slot) ?
+        "Sensor disabled. In Settings → Devices & services → Entities, enable " + slotName(this.#slot) + " detected for this camera." :
+      this.#entities === undefined ?
+        "The running integration did not return sensor IDs. Check the installed version, restart Home Assistant when safe after updating, then refresh this page." :
+      "Waiting for the Home Assistant entity. Check that the sensor is enabled and you have access.";
     if ($("triggerHint").textContent !== hint) $("triggerHint").textContent = hint;
     $("copyActions").hidden = $("entityId").hidden = !entity;
     $("copyEntity").disabled = $("copyTrigger").disabled = !entity || this.#busy;
@@ -955,33 +979,47 @@ class ElmaArrivals extends HTMLElement {
     const $ = this.#$, state = $("plateState"), input = $("registration");
     const saved = this.#registrations?.slots[this.#slot], plate = normalizePlate(input.value);
     const disabled = this.#busy || !this.#registrations || this.#legacy;
-    const edited = this.#numberEdited();
-    const live = this.#canEnroll(), known = saved && !edited && live && !!this.#occupancy;
-    const detected = known && this.#occupancy.includes(this.#slot);
+    const edited = this.#numberEdited(), revoke = this.#canRevoke();
+    // Preview frames and the background monitor are independent. Never replay
+    // the previous frame's occupancy during a delay or an enrollment check.
+    const live = this.#canEnroll(), sensor = this.#sensor(), check = this.#stream?.check;
+    const reading = sensor && this.#ha?.states?.[sensor]?.state;
+    const native = this.#ha?.states !== undefined;
+    const known = saved && !edited && !this.#disabledSlots.includes(this.#slot) &&
+      (native ? reading === "on" || reading === "off" : live && !!this.#occupancy);
+    const detected = known && (native ? reading === "on" : this.#occupancy.includes(this.#slot));
     const status = !known ? "Unavailable" : detected ? "Detected" : "Clear";
     if (state.textContent !== status) state.textContent = status;
     state.dataset.detected = String(!!detected);
-    const hint = live && plate ? this.#readingHint(plate) : "";
+    const hint = live && plate && !revoke ? this.#readingHint(plate) : "";
     if ($("enrollReading").textContent !== hint) $("enrollReading").textContent = hint;
     $("enrollReading").hidden = !hint;
     const reason = !this.#registrations ? "Waiting for vehicle settings." :
-      this.#checkingLight ? "Checking the vehicle and spotlight. Please wait while Home Assistant verifies the light is off." :
+      check === "spotlight" ? "Checking the vehicle and spotlight. Please wait while Home Assistant verifies the light is off." :
+      check === "vehicle" ? "Checking the plate, vehicle and color. Preview will resume automatically." :
+      check === "resuming" ? "Waiting for a fresh preview frame." :
+      revoke ? "The saved plate and vehicle reference will stay the same." :
+      !live && known ? "Showing the Home Assistant sensor. A live preview is needed to update this vehicle." :
       !live ? "A live camera view is required to register or update." :
       !saved || edited ? (hint || "Park in view with the plate visible. Good lighting is required to capture the vehicle’s color and appearance.") :
       !known ? "Waiting for live monitoring status." : "Based on the saved search area.";
     if ($("plateReason").textContent !== reason) $("plateReason").textContent = reason;
     $("slot").disabled = input.disabled = $("spotlight").disabled = disabled;
     const lightHint = !this.#registrations ? "" :
+      revoke ? "Save without spotlight to stop future spotlight checks for this vehicle. The saved setting stays in effect until you confirm." :
+      saved && this.#spotlightEdited() && !$("spotlight").checked && !edited ?
+        "The search area changed. Undo the area change to turn off spotlight alone, or choose Update to verify the vehicle in the new area." :
       saved && this.#spotlightEdited() ? "Choose Update to apply this change. Until then, the saved setting stays in effect." :
       $("spotlight").checked ? "Allows brief illumination for this vehicle during registration and later checks, even when this panel is closed." :
       "ELMA will leave the spotlight unchanged for this vehicle.";
     if ($("spotlightHint").textContent !== lightHint) $("spotlightHint").textContent = lightHint;
     input.setAttribute("aria-invalid",String(!!input.value.trim() && !plate));
-    $("register").disabled = disabled || !plate || !live;
+    $("register").disabled = disabled || !plate || (!live && !revoke);
     $("confirmEnrollment").disabled = $("register").disabled ||
+      ($("enroll").open && revoke !== !$("disableInfo").hidden) ||
       (this.#fromOffer && $("enroll").open && plate !== this.#livePlate());
-    $("waitingLive").hidden = !!live;
-    $("register").textContent = saved ? "Update" : "Register";
+    $("waitingLive").hidden = !!live || revoke;
+    $("register").textContent = revoke ? "Save without spotlight" : saved ? "Update" : "Register";
     $("unregister").hidden = !saved;
     $("unregister").disabled = disabled || !saved;
   }
@@ -997,13 +1035,17 @@ class ElmaArrivals extends HTMLElement {
     }
     // window.confirm blocks the preview loop and can expire the live reader.
     const $ = this.#$;
-    if (!normalizePlate($("registration").value) || !this.#canEnroll()) return;
+    const revoke = this.#canRevoke();
+    if (!normalizePlate($("registration").value) || (!revoke && !this.#canEnroll())) return;
     const action = saved ? "Update" : "Register", spotlight = $("spotlight").checked;
     this.#fromOffer = fromOffer;
     $("enrollPlate").textContent = normalizePlate($("registration").value);
+    $("disableInfo").hidden = !revoke;
+    $("enrollInfo").hidden = revoke;
+    $("enroll").setAttribute("aria-describedby",revoke ? "enrollPlate disableInfo" : "enrollPlate enrollReading enrollInfo");
     $("enrollSpotlight").hidden = !spotlight;
-    $("confirmEnrollment").textContent = spotlight ? action + " with spotlight" : action;
-    $("enrollTitle").textContent = action + " " + label + "?";
+    $("confirmEnrollment").textContent = revoke ? "Save without spotlight" : spotlight ? action + " with spotlight" : action;
+    $("enrollTitle").textContent = (revoke ? "Stop spotlight checks for " : action + " ") + label + "?";
     $("enroll").showModal();
     this.#renderRegistration();
   }
@@ -1190,6 +1232,17 @@ class ElmaArrivals extends HTMLElement {
     this.#paint();
     this.#frame(stream);
   }
+  #watchFrame(stream) {
+    clearTimeout(stream.stale);
+    stream.stale = setTimeout(()=>{
+      if (stream !== this.#stream || stream.stopping || document.hidden ||
+          (stream.check && stream.check !== "resuming")) return;
+      this.#detection = this.#occupancy = undefined;
+      stream.check = undefined;
+      stream.waiting = true;
+      this.#paint();
+    },4000);
+  }
   #frame(stream) {
     const current = () => this.#stream === stream && this.isConnected && this.#active &&
       !document.hidden && allowed(this.#ha);
@@ -1204,7 +1257,7 @@ class ElmaArrivals extends HTMLElement {
       const first = stream.waiting;
       stream.failures = 0;
       stream.waiting = false;
-      clearTimeout(stream.stale);
+      stream.check = undefined;
       this.#raw?.close();
       this.#raw = bitmap;
       this.#shot = result.shot;
@@ -1217,17 +1270,13 @@ class ElmaArrivals extends HTMLElement {
       const previous = this.#detection;
       this.#detection = box === this.#searchArea() ? {box,corners,plate,
         confirmed:!!plate && previous?.box === box && previous.plate === plate} : undefined;
-      if (!stream.stopping) stream.stale = setTimeout(()=>{
-        if (!current()) return;
-        this.#detection = undefined;
-        stream.waiting = true;
-        this.#paint();
-      },4000);
+      if (!stream.stopping) this.#watchFrame(stream);
       if (first) this.#render();
       this.#paint();
     }).catch(error=>{
       if (!current() || this.#denied(error)) return;
-      this.#detection = undefined;
+      this.#detection = this.#occupancy = undefined;
+      stream.check = undefined;
       stream.waiting = true;
       this.#paint();
       if (stream.stopping || ++stream.failures >= 3) {
@@ -1253,8 +1302,9 @@ class ElmaArrivals extends HTMLElement {
     const value = reading?.confirmed ? reading.plate : reading?.plate ? "Checking…" :
       reading?.corners ? "Unclear" : reading ? "No plate" : "—";
     if ($("plate").textContent !== value) $("plate").textContent = value;
-    const signal = stream && this.#checkingLight ? "Checking" :
-      stream?.stopping ? "Pausing" : stream?.waiting ? (this.#shot ? "Delayed" : "Connecting") :
+    const signal = stream?.stopping ? "Pausing" :
+      stream?.check === "resuming" ? "Resuming" : stream?.check ? "Checking" :
+      stream?.waiting ? (this.#shot ? "Delayed" : "Connecting") :
       stream ? "Live" : this.#shot ? (this.#liveShot ? "Paused" : "Still") : "Offline";
     if ($("signal").textContent !== signal) $("signal").textContent = signal;
     $("signal").dataset.live = String(signal === "Live");
@@ -1355,16 +1405,17 @@ class ElmaArrivals extends HTMLElement {
   async #request(action,extra={},file) {
     if (this.#busy || !this.#active || !allowed(this.#ha)) return;
     const opening = action === "open" || action === "watch";
-    const registration = ["slots","register","unregister"].includes(action);
+    const revoking = action === "disable_spotlight";
+    const registration = revoking || ["slots","register","unregister"].includes(action);
     if (this.#selected?.monitoring && action !== "watch" && !registration) return;
     if (registration && (!this.#draft || this.#legacy || document.hidden)) return;
     // Enrollment needs the live reader to sample the vehicle in color. Stop
     // fetching UI frames while the server uses that reader, without releasing it.
     const enrolling = action === "register";
-    if (enrolling && !this.#canEnroll()) return;
+    if ((enrolling && !this.#canEnroll()) || (revoking && !this.#canRevoke())) return;
     if (registration) this.#feedback();
-    if (enrolling) clearTimeout(this.#stream.next);
-    const freeze = !!this.#stream && !enrolling;
+    if (enrolling || revoking) clearTimeout(this.#stream?.next);
+    const freeze = !!this.#stream && !enrolling && !revoking;
     if (registration && freeze && !this.#stream.stopping) this.#resume = true;
     if (freeze) this.#pause(action === "upload");
     clearTimeout(this.#timer);
@@ -1380,7 +1431,6 @@ class ElmaArrivals extends HTMLElement {
     }
     if (action === "upload") this.#wipe();
     this.#capturing = action === "capture";
-    this.#checkingLight = enrolling && body.spotlight === true;
     this.#busy = true;
     this.#message("");
     this.#render();
@@ -1393,6 +1443,15 @@ class ElmaArrivals extends HTMLElement {
       if (!current() || ((this.#capturing || registration) && document.hidden)) return;
       if (enrolling && !this.#canEnroll()) {
         return this.#message("Wait for the live camera view to recover, then try again.",true);
+      }
+      if (enrolling) {
+        // Verification now owns the reader. Do not let the old preview timeout
+        // signal a stall, or count its plate towards a new offer on return.
+        clearTimeout(this.#stream.stale);
+        this.#stream.check = body.spotlight ? "spotlight" : "vehicle";
+        this.#stream.waiting = true;
+        this.#detection = this.#occupancy = undefined;
+        this.#paint();
       }
       if ("shot" in body) {
         if (!this.#shot || document.hidden || (!freeze && body.shot !== this.#shot)) return;
@@ -1415,8 +1474,8 @@ class ElmaArrivals extends HTMLElement {
         },900000);
       }
       if (typeof result?.error === "string") {
-        if (enrolling) {
-          if (!document.hidden) this.#feedback(result.error);
+        if (enrolling || revoking) {
+          if (!document.hidden) this.#feedback(revoking ? result.error + " Saved settings still apply." : result.error);
           return;
         }
         return this.#message(result.error,true,action === "prepare");
@@ -1429,12 +1488,15 @@ class ElmaArrivals extends HTMLElement {
         if (!this.#cameras.length) this.#message("No eligible CW700S cameras found in this integration.");
       } else if (registration) {
         if (document.hidden) return;
-        this.#setSlots(result,enrolling);
+        if (revoking && (result?.slots?.[body.vehicle] !== body.plate ||
+            !Array.isArray(result.spotlight) || result.spotlight.includes(body.vehicle))) throw Error();
+        this.#setSlots(result,enrolling || revoking);
         if (action === "register") {
           this.#boxes = [];
           this.#whole = false;
           this.#message("Registration saved. Home Assistant is monitoring locally.");
-        } else if (action === "unregister") this.#message("Registration removed.");
+        } else if (revoking) this.#message("Spotlight checks disabled for " + slotName(body.vehicle) + ". The vehicle reference is unchanged.");
+        else if (action === "unregister") this.#message("Registration removed.");
       } else if (action === "capture" || action === "upload") {
         // The server replaced the previous still only once a new one was ready.
         if (this.#capturing) this.#wipe();
@@ -1488,19 +1550,32 @@ class ElmaArrivals extends HTMLElement {
         else if (this.#dirty) this.#message("Draft updated. Save calibration to keep your changes.");
       }
     } catch (error) {
-      if (current() && !this.#denied(error)) this.#message(file ? "Unable to use this image. Choose a smaller JPEG or PNG." :
-        "Unable to complete that step. Check your connection or refresh the camera list.",true);
+      if (current() && !this.#denied(error)) {
+        if (revoking) this.#feedback("Could not confirm the change. Assume saved settings still apply. Reopen the camera to check.");
+        else this.#message(file ? "Unable to use this image. Choose a smaller JPEG or PNG." :
+          "Unable to complete that step. Check your connection or refresh the camera list.",true);
+      }
     } finally {
       if (current()) {
-        this.#checkingLight = this.#capturing = this.#busy = false;
+        this.#capturing = this.#busy = false;
+        if (enrolling && this.#stream?.check) {
+          this.#stream.check = "resuming";
+          this.#watchFrame(this.#stream);
+        }
         this.#render();
         this.#paint();
         if (opening && this.#draft) {
           this.#resume = true;
           if (!document.hidden) this.#request("slots");
+        } else if ((enrolling || revoking) && this.#resume && !document.hidden && !this.#registrations) {
+          // The tab was hidden and reopened during a failed update. Reload
+          // the cleared slot data before starting another preview.
+          this.#request("slots");
         } else {
+          // Fetch a new frame before the next settings poll, even on a failed
+          // enrollment. A stalled reader must still trip the regular timeout.
+          if ((enrolling || revoking) && this.#stream) this.#frame(this.#stream);
           this.#poll();
-          if (enrolling) this.#scheduleFrame();
           if (registration && this.#resume && !document.hidden) {
             this.#resume = false;
             this.#play();

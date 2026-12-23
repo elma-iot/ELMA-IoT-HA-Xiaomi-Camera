@@ -36,6 +36,7 @@ _MAX_BODY = 2_401_024
 _SHOT_TTL = 180
 _DRAFT_TTL = 900
 _HEADERS = {"Cache-Control": "no-store, private", "X-Content-Type-Options": "nosniff"}
+_REGISTRY_EDITS = ("register", "unregister", "disable_spotlight")
 _ACTIONS = {
     "list": set(),
     "status": {"camera"},
@@ -44,6 +45,7 @@ _ACTIONS = {
     "watch": {"camera"},
     "slots": set(),
     "register": {"vehicle", "plate", "box", "confirm"},
+    "disable_spotlight": {"vehicle", "plate", "confirm"},
     "unregister": {"vehicle", "confirm"},
     "live": {"box"},
     "pause": set(),
@@ -94,13 +96,14 @@ def _eligible(hass, user):
 
 def _vehicle_entities(hass, user, draft, slots):
     """Resolve current sensor IDs after checking the live draft's camera access."""
+    entities = {}
+    disabled = []
     if not slots:
-        return {}
+        return {"entities": {}}
     registry = er.async_get(hass)
     camera = registry.async_get(draft.eid)
     if not camera or not camera.config_entry_id:
-        return {}
-    entities = {}
+        return {"entities": {}}
     for slot in slots:
         uid = f"{draft.cam.identity}_{slot}_detected"
         eid = registry.async_get_entity_id("binary_sensor", DOMAIN, uid)
@@ -112,11 +115,16 @@ def _vehicle_entities(hass, user, draft, slots):
             and row.unique_id == uid
             and row.platform == DOMAIN
             and row.config_entry_id == camera.config_entry_id
-            and not row.disabled_by
             and user.permissions.check_entity(eid, POLICY_READ)
         ):
-            entities[slot] = eid
-    return entities
+            if row.disabled_by:
+                disabled.append(slot)
+            else:
+                entities[slot] = eid
+    result = {"entities": entities}
+    if disabled:
+        result["disabled_slots"] = disabled
+    return result
 
 
 def _monitoring(entry, cam):
@@ -184,7 +192,7 @@ def _validate(data):
         raise SetupError("Confirm fixed view setup first.")
     if set(data) != keys | _ACTIONS[action]:
         raise SetupError("Invalid setup request.")
-    registry_edit = action in ("register", "unregister")
+    registry_edit = action in _REGISTRY_EDITS
     if registry_edit and data["confirm"] is not True:
         raise SetupError("Confirm the registration change first.")
     if "vehicle" in data and (
@@ -192,7 +200,7 @@ def _validate(data):
         or data["vehicle"] not in (plate_registry.SLOTS if registry_edit else _SLOTS)
     ):
         raise SetupError("Select a vehicle slot.")
-    if action == "register":
+    if action in ("register", "disable_spotlight"):
         try:
             normalize(data["plate"])
         except ValueError:
@@ -457,7 +465,7 @@ class ArrivalView(HomeAssistantView):
             "available": status["available"],
             # Entity creation can finish after the registration response. Recheck
             # here so delayed creation and later renames need no extra polling.
-            "entities": _vehicle_entities(hass, user, d, status.get("slots")),
+            **_vehicle_entities(hass, user, d, status.get("slots")),
         }
 
     def _authorized(self, hass, user, d):
@@ -487,13 +495,17 @@ class ArrivalView(HomeAssistantView):
                     spotlight=data.get("spotlight", False),
                     create_only=data.get("create_only", False),
                 )
+            elif action == "disable_spotlight":
+                await plate_registry.async_disable_spotlight(
+                    d.cam, data["vehicle"], data["plate"], authorize
+                )
             elif action == "unregister":
                 await plate_registry.async_unregister(d.cam, data["vehicle"], authorize)
             self._current(hass, user, d)
             status = plate_registry.status(d.cam)
             return {
                 **status,
-                "entities": _vehicle_entities(hass, user, d, status["slots"]),
+                **_vehicle_entities(hass, user, d, status["slots"]),
             }
         except plate_registry.RegistryError as exc:
             raise SetupError(exc.hint) from None
@@ -586,11 +598,11 @@ class ArrivalView(HomeAssistantView):
             return await self._live(hass, user, d, data["box"])
         if action == "slots":
             return await self._registry(hass, user, d, action, data)
-        if action != "register":
+        if action not in ("register", "disable_spotlight"):
             d.pause()
         if action == "pause":
             return {}
-        if d.watch and not opening and action not in ("register", "unregister"):
+        if d.watch and not opening and action not in _REGISTRY_EDITS:
             raise SetupError(
                 "Calibration is read-only. Stop monitoring before editing."
             )
@@ -603,7 +615,7 @@ class ArrivalView(HomeAssistantView):
         )
         if action not in ("accept", "check", "capture"):
             d.candidate = None
-        if action in ("register", "unregister"):
+        if action in _REGISTRY_EDITS:
             # A new monitoring task must never inherit the private HTTP request.
             return await asyncio.create_task(
                 self._registry(hass, user, d, action, data), context=Context()

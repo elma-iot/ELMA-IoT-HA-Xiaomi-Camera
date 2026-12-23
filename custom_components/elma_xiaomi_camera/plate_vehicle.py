@@ -65,7 +65,7 @@ def _evidence(image, gray, reading):
         # first when night mode has also obscured the bumper contours.
         body = vision._vehicle(gray, box, shade=shade)
         glyphs = vision._encode(shapes - 0.5, vision._GLYPH_DIM)
-        pooled = vehicle_model.features(crop)
+        pooled = vehicle_model.features(crop, retry_shadows=True)
     return {
         "version": 1,
         "shape": vision._descriptor(glyphs, widths, body),
